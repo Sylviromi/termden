@@ -215,6 +215,10 @@ impl Workspace {
 /// One message in a harness mailbox. Persisted so a reload loses nothing.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Mail {
+    /// Unique per message (0 = not assigned yet); lets a receiver acknowledge
+    /// exactly what it took.
+    #[serde(default)]
+    pub id: u64,
     pub to: HarnessId,
     /// Sender's display name at send time (`user` for the human or termdenctl
     /// outside a tile).

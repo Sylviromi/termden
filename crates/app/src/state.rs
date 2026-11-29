@@ -70,6 +70,7 @@ pub struct TermdenApp {
     pub mail_notified: HashMap<HarnessId, u16>,
     pub urgent_since: HashMap<HarnessId, Instant>,
     pub mail_plugin: HashMap<HarnessId, Instant>,
+    pub plugin_busy: HashMap<HarnessId, bool>,
     pub drag: Option<DragState>,
     pub drop_target: Option<(HarnessId, DropZone)>,
     /// Bumped on a timer; drives spinners and the cursor blink.
@@ -218,6 +219,7 @@ impl TermdenApp {
             mail_notified: HashMap::new(),
             urgent_since: HashMap::new(),
             mail_plugin: HashMap::new(),
+            plugin_busy: HashMap::new(),
             drag: None,
             drop_target: None,
             tick: 0,
@@ -550,8 +552,19 @@ impl TermdenApp {
                 .last_output
                 .saturating_duration_since(session.last_input)
                 > Duration::from_millis(300);
+            let plugin_busy = self
+                .mail_plugin
+                .get(id)
+                .filter(|seen| seen.elapsed() < crate::mail::PLUGIN_ALIVE)
+                .and_then(|_| self.plugin_busy.get(id));
             let status = if session.attention {
                 HarnessStatus::NeedsInput
+            } else if let Some(busy) = plugin_busy {
+                if *busy {
+                    HarnessStatus::Working
+                } else {
+                    HarnessStatus::Idle
+                }
             } else if session.last_output.elapsed() < Duration::from_millis(1500) && quiet_typing {
                 HarnessStatus::Working
             } else {

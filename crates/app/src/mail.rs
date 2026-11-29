@@ -16,7 +16,7 @@ const HUMAN_QUIET: Duration = Duration::from_secs(5);
 const INLINE_MAX: usize = 500;
 /// How long urgent mail may wait for a busy agent's hook before we interrupt.
 /// An opencode tile whose plugin pulled this recently gets mail from it, not keystrokes.
-const PLUGIN_ALIVE: Duration = Duration::from_secs(6);
+pub const PLUGIN_ALIVE: Duration = Duration::from_secs(6);
 const URGENT_GRACE: Duration = Duration::from_secs(3);
 
 impl TermdenApp {
@@ -53,7 +53,9 @@ impl TermdenApp {
                 entry.detail = Some(text.clone());
             }
         }
+        let id = self.mail.iter().map(|m| m.id).max().unwrap_or(0) + 1;
         self.mail.push(Mail {
+            id,
             to,
             from,
             text,
@@ -78,15 +80,13 @@ impl TermdenApp {
             .is_some_and(|(_, h)| h.status == HarnessStatus::Idle);
         match (kind, idle) {
             (MailKind::Info, _) => {
-                "sent; it sees this at its next step or turn, without being woken"
+                "queued; info mail never wakes the agent, it sees it when it next acts"
             }
-            (_, true) => "sent; the agent is idle and gets it within moments",
             (MailKind::Urgent, false) => {
-                "sent; the agent is busy, it gets it at its next tool call or is interrupted within seconds"
+                "queued; the agent is busy, it gets it at its next step or is interrupted within seconds"
             }
-            (_, false) => {
-                "queued; the agent is busy and gets it at its next step or when it goes idle"
-            }
+            (_, true) => "queued; the agent is idle, delivery follows within seconds",
+            (_, false) => "queued; the agent is busy, it gets it at its next step or when idle",
         }
     }
 
@@ -100,6 +100,27 @@ impl TermdenApp {
         self.sync_unread();
         self.save();
         out
+    }
+
+    /// Unread mail for `id` without marking it read; the receiver confirms
+    /// with `ack_mail` once it really has it, so a failed handover loses nothing.
+    pub fn peek_mail(&mut self, id: HarnessId) -> Vec<Mail> {
+        let mut next = self.mail.iter().map(|m| m.id).max().unwrap_or(0);
+        for mail in self.mail.iter_mut().filter(|m| m.id == 0) {
+            next += 1;
+            mail.id = next;
+        }
+        self.mail
+            .iter()
+            .filter(|m| m.to == id && !m.read)
+            .cloned()
+            .collect()
+    }
+
+    pub fn ack_mail(&mut self, id: HarnessId, ids: &[u64]) {
+        mark_read(&mut self.mail, id, ids);
+        self.sync_unread();
+        self.save();
     }
 
     pub fn sync_unread(&mut self) {
@@ -241,6 +262,15 @@ fn wake_state(mail: &[Mail], to: HarnessId) -> (u16, u16) {
     (wake.count() as u16, urgent as u16)
 }
 
+fn mark_read(mail: &mut [Mail], to: HarnessId, ids: &[u64]) {
+    for m in mail
+        .iter_mut()
+        .filter(|m| m.to == to && ids.contains(&m.id))
+    {
+        m.read = true;
+    }
+}
+
 fn one_line(text: &str) -> String {
     let text: String = text
         .chars()
@@ -286,6 +316,7 @@ mod tests {
 
     fn m(to: HarnessId, text: &str, kind: MailKind) -> Mail {
         Mail {
+            id: 0,
             to,
             from: "user".into(),
             text: text.into(),
@@ -323,5 +354,42 @@ mod tests {
             compose(&mut mail, to).as_deref(),
             Some("📬 from user: fyi 📬 from user: do it")
         );
+    }
+
+    #[test]
+    fn wake_state_ignores_info_and_read_mail() {
+        let to = HarnessId::new(7);
+        let mut read = m(to, "old", MailKind::Urgent);
+        read.read = true;
+        let mail = vec![
+            m(to, "fyi", MailKind::Info),
+            m(to, "go", MailKind::Ask),
+            m(to, "stop", MailKind::Urgent),
+            read,
+            m(HarnessId::new(8), "other", MailKind::Urgent),
+        ];
+        assert_eq!(wake_state(&mail, to), (2, 1));
+    }
+
+    #[test]
+    fn ack_marks_only_the_named_mail_of_that_harness() {
+        let (a, b) = (HarnessId::new(1), HarnessId::new(2));
+        let mut mail = vec![
+            m(a, "x", MailKind::Ask),
+            m(a, "y", MailKind::Ask),
+            m(b, "z", MailKind::Ask),
+        ];
+        for (i, mail) in mail.iter_mut().enumerate() {
+            mail.id = i as u64 + 1;
+        }
+        mark_read(&mut mail, a, &[2, 3]);
+        let read: Vec<bool> = mail.iter().map(|m| m.read).collect();
+        assert_eq!(read, [false, true, false]);
+    }
+
+    #[test]
+    fn kind_parse_rejects_unknown() {
+        assert_eq!(MailKind::parse("urgent"), Some(MailKind::Urgent));
+        assert_eq!(MailKind::parse("loud"), None);
     }
 }

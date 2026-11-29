@@ -347,9 +347,12 @@ To add one: put its Ghostty theme file name, id and display name in
   tiles get unread mail as `additionalContext` from `PostToolUse` and
   `UserPromptSubmit` hooks (`termdenctl mail hook`), mid-turn, no typing. opencode tiles load a
   per-tile plugin (`assets/opencode-mail`, registered in the tile's
-  `OPENCODE_CONFIG`) that polls `mail-pull` and hands mail to the live session
-  with `session.prompt` (steer) / `session.interrupt`; while it polls (6s),
-  termden does not type for that tile. For idle agents (and as fallback)
+  `OPENCODE_CONFIG`) that polls `mail-pull`, hands mail to the live session
+  with `session.prompt` (steer) / `session.interrupt` and only then `mail-ack`s
+  it (hooks do the same with `mail-peek`/`mail-ack`, so a failed handover loses
+  nothing); it also reports the real run state (`mail-status`), which replaces
+  the output-activity guess for that tile. While it polls (6s), termden does not
+  type for that tile. For idle agents (and as fallback)
   `mail::compose` types one `📬 from X: text` line
   with the full text (<= 500 chars, marked read when typed; longer ones are a
   preview + `termden_read_mail`). Cross-workspace messages are allowed but

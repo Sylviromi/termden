@@ -1,14 +1,16 @@
 // termden mail for opencode: pulls this tile's mailbox from termden's control
 // socket and hands it to the live session through the plugin API, so mail
 // arrives at a step boundary (or interrupts) instead of being typed into the
-// prompt. Fails open: with no socket or no session nothing happens and termden
-// falls back to typing the mail.
+// prompt. Mail is acknowledged only after the session accepted it. Fails
+// open: with no socket or no session nothing happens and termden falls back to
+// typing the mail.
 import net from "node:net"
 
 const socket = process.env.TERMDEN_CONTROL_SOCKET
 const me = process.env.TERMDEN_HARNESS
 const POLL_MS = 1500
 const RETRY_MS = 10000
+const TERMINAL = ["session.execution.succeeded", "session.execution.failed", "session.execution.interrupted"]
 
 function request(line) {
   return new Promise((resolve, reject) => {
@@ -33,64 +35,71 @@ export default {
   async setup(ctx) {
     if (!socket || !me) return
     const children = new Set()
+    const running = new Set()
     const controller = new AbortController()
     let active = ""
+    let reported = ""
     let pausedUntil = 0
     let pulling = false
 
+    const report = () => {
+      const state = running.size ? "busy" : "idle"
+      if (state === reported) return
+      reported = state
+      request(`mail-status ${me} ${state}`).catch(() => (reported = ""))
+    }
+
+    // Mail goes to the session the user last worked in: created, prompted or
+    // running. Child sessions (task tool) never become the target.
+    // shortcut: opening an older session without prompting it is invisible to
+    // plugins (`session.viewed` fires when leaving); upgrade when a "now
+    // viewing" event exists.
     void (async () => {
       try {
         for await (const event of ctx.event.subscribe({
-          types: ["session.created"],
+          types: ["session.created", "session.inbox.enqueued", "session.execution.started", ...TERMINAL],
           signal: controller.signal,
         })) {
           const data = event.data || {}
           const id = String(data.sessionID || "")
           if (!id) continue
-          if (data.parentID) children.add(id)
-          else active = id
+          if (event.type === "session.created" && data.parentID) children.add(id)
+          if (children.has(id)) continue
+          if (event.type === "session.execution.started") running.add(id)
+          else if (TERMINAL.includes(event.type)) running.delete(id)
+          if (!TERMINAL.includes(event.type)) active = id
+          report()
         }
       } catch {}
     })()
 
-    // The TUI's session is the one the user prompts; child sessions (task
-    // tool) never become the mail target.
-    void ctx.session.hook("prompt", (event) => {
-      const id = String(event.sessionID || "")
-      if (id && !children.has(id)) active = id
-    })
-
     async function pull() {
       if (!active || pulling || Date.now() < pausedUntil) return
       pulling = true
-      let mail = []
       try {
-        mail = JSON.parse((await request(`mail-pull ${me}`)) || "[]")
-      } catch {
-        pulling = false
-        return
-      }
-      try {
-        if (mail.length) {
+        const mail = JSON.parse((await request(`mail-pull ${me}`)) || "[]")
+        if (!mail.length) return
+        try {
           if (mail.some((m) => m.kind === "urgent")) {
             await ctx.session.interrupt({ sessionID: active, resume: false })
           }
-          const wake = mail.some((m) => m.kind !== "info")
           await ctx.session.prompt({
             sessionID: active,
             text: format(mail),
             delivery: "steer",
-            ...(wake ? {} : { resume: false }),
+            ...(mail.some((m) => m.kind !== "info") ? {} : { resume: false }),
           })
+        } catch {
+          // Not acknowledged: the mail stays unread and is offered again.
+          pausedUntil = Date.now() + RETRY_MS
+          return
         }
+        await request(`mail-ack ${me} ${mail.map((m) => m.id).join(",")}`)
       } catch {
-        pausedUntil = Date.now() + RETRY_MS
-        for (const m of mail) {
-          const body = { from: "0", to: me, text: `(from ${m.from}) ${m.text}`, kind: m.kind }
-          await request(`mail-send ${JSON.stringify(body)}`).catch(() => {})
-        }
+        // termden unreachable
+      } finally {
+        pulling = false
       }
-      pulling = false
     }
 
     const timer = setInterval(pull, POLL_MS)

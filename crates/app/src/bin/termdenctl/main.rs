@@ -248,6 +248,7 @@ fn mail(args: &[String], me: Option<&str>) -> Result<(), String> {
 /// Claude hook (PostToolUse, UserPromptSubmit): unread mail goes to the agent
 /// as extra context, so it sees it mid-turn without any typing. Silent when
 /// there is nothing or termden is not reachable: a hook must never break a turn.
+/// The mail is acknowledged only after it is printed.
 fn mail_hook(me: Option<&str>) -> Result<(), String> {
     let mut input = String::new();
     let _ = std::io::stdin().read_to_string(&mut input);
@@ -256,31 +257,42 @@ fn mail_hook(me: Option<&str>) -> Result<(), String> {
         .and_then(|v| v["hook_event_name"].as_str().map(str::to_string))
         .unwrap_or_else(|| "PostToolUse".into());
     let Some(me) = me else { return Ok(()) };
-    let Ok(mail) = mail_read(me) else {
+    let Ok(raw) = request(&format!("mail-peek {me}")) else {
         return Ok(());
     };
-    if mail.is_empty() {
+    let mail: Vec<serde_json::Value> = serde_json::from_str(&raw).unwrap_or_default();
+    let Some(text) = hook_context(&mail) else {
         return Ok(());
+    };
+    println!(
+        "{}",
+        serde_json::json!({ "hookSpecificOutput": {
+            "hookEventName": event,
+            "additionalContext": text,
+        }})
+    );
+    let _ = std::io::stdout().flush();
+    let ids: Vec<String> = mail.iter().map(|m| m["id"].to_string()).collect();
+    let _ = request(&format!("mail-ack {me} {}", ids.join(",")));
+    Ok(())
+}
+
+fn hook_context(mail: &[serde_json::Value]) -> Option<String> {
+    if mail.is_empty() {
+        return None;
     }
     let mut text = String::new();
     if mail.iter().any(|m| m["kind"] == "urgent") {
         text.push_str("URGENT message from another agent or the user: stop what you are doing and handle it first.\n\n");
     }
-    for m in &mail {
+    for m in mail {
         text.push_str(&format!(
             "Message from {}:\n{}\n\n",
             m["from"].as_str().unwrap_or("?"),
             m["text"].as_str().unwrap_or("")
         ));
     }
-    println!(
-        "{}",
-        serde_json::json!({ "hookSpecificOutput": {
-            "hookEventName": event,
-            "additionalContext": text.trim_end(),
-        }})
-    );
-    Ok(())
+    Some(text.trim_end().to_string())
 }
 
 fn mail_send(from: &str, to: &str, text: &str, kind: &str) -> Result<String, String> {
@@ -375,4 +387,25 @@ fn live_screenshot(out: &PathBuf) -> Result<(), String> {
     }
     println!("{}", out.display());
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::hook_context;
+    use serde_json::json;
+
+    #[test]
+    fn hook_context_flags_urgent_and_keeps_order() {
+        assert_eq!(hook_context(&[]), None);
+        let mail = [
+            json!({ "from": "Ann", "text": "fyi", "kind": "info" }),
+            json!({ "from": "Bob [qa]", "text": "stop", "kind": "urgent" }),
+        ];
+        let text = hook_context(&mail).unwrap();
+        assert!(text.starts_with("URGENT"));
+        assert!(
+            text.find("Message from Ann").unwrap() < text.find("Message from Bob [qa]").unwrap()
+        );
+        assert!(!hook_context(&mail[..1]).unwrap().contains("URGENT"));
+    }
 }

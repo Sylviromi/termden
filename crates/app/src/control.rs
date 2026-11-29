@@ -117,6 +117,9 @@ commands (<h> is a harness id or name; <ws> a workspace id or name):
   rename-workspace <ws> <n>  rename a workspace
   mail-send <json>           deliver {from,to,text,kind?} (kind info|ask|urgent; from may be 0)
   mail-read <h>              JSON: unread messages for <h>, marked read
+  mail-peek <h>              same, left unread; mail-ack <h> <id,id> marks them read
+  mail-pull <h>              mail-peek from a harness plugin (also its liveness)
+  mail-status <h> busy|idle  a harness plugin's real run state
   log <h|0> <text>           post a line to the activity feed
   settings [close|themes]    open (or close) the settings popup; `themes` opens the theme panel
   theme [id|list]            set a colour theme, list them, or cycle to the next
@@ -367,17 +370,40 @@ impl TermdenApp {
                 };
                 self.send_mail(from, to, text, kind).into()
             }
-            "mail-read" | "mail-pull" => match self.find_harness(arg) {
+            "mail-read" | "mail-pull" | "mail-peek" => match self.find_harness(arg) {
                 Some(id) => {
                     if verb == "mail-pull" {
                         self.mail_plugin.insert(id, std::time::Instant::now());
                     }
-                    let mail: Vec<_> = self
-                        .read_mail(id)
+                    let mail = if verb == "mail-read" {
+                        self.read_mail(id)
+                    } else {
+                        self.peek_mail(id)
+                    };
+                    let mail: Vec<_> = mail
                         .into_iter()
-                        .map(|m| json!({ "from": m.from, "text": m.text, "kind": m.kind }))
+                        .map(|m| json!({ "id": m.id, "from": m.from, "text": m.text, "kind": m.kind }))
                         .collect();
                     json!(mail).to_string()
+                }
+                None => NO_HARNESS.into(),
+            },
+            "mail-ack" => match self.find_harness(arg) {
+                Some(id) => {
+                    let ids: Vec<u64> = rest()
+                        .split(',')
+                        .filter_map(|n| n.trim().parse().ok())
+                        .collect();
+                    self.ack_mail(id, &ids);
+                    "ok".into()
+                }
+                None => NO_HARNESS.into(),
+            },
+            "mail-status" => match self.find_harness(arg) {
+                Some(id) => {
+                    self.mail_plugin.insert(id, std::time::Instant::now());
+                    self.plugin_busy.insert(id, rest().trim() == "busy");
+                    "ok".into()
                 }
                 None => NO_HARNESS.into(),
             },

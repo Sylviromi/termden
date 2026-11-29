@@ -19,7 +19,7 @@ fn tools() -> Value {
         },
         {
             "name": "termden_send_mail",
-            "description": "Send a message to another agent's mailbox. The full text reaches them (typed into an idle agent's prompt, or handed over at a busy agent's next tool call), so write it self-contained and say how to reply. Prefer this over typing into their terminal. `kind` sets how much attention it takes: info (never wakes anyone, seen at their next step), ask (default; wakes an idle agent), urgent (also interrupts a busy agent: use for stop/cancel/change of plan).",
+            "description": "Send a message to another agent's mailbox. Returns once queued, not when read (check `unread` in termden_agents). The full text reaches them (typed into an idle agent's prompt, or handed over at a busy agent's next tool call), so write it self-contained and say how to reply. Prefer this over typing into their terminal. `kind` sets how much attention it takes: info (never wakes anyone; seen only when they next act, so it may wait), ask (default; wakes an idle agent), urgent (also interrupts a busy agent: use for stop/cancel/change of plan).",
             "inputSchema": { "type": "object", "required": ["to", "text"], "properties": {
                 "to": text("agent id or name"),
                 "text": text("the message; say what you need and how to reply"),
