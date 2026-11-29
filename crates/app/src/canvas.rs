@@ -1,8 +1,9 @@
-use gpui::{AnyElement, Context, Pixels, Size, div, prelude::*, px};
-use termden_core::{Axis, Config, HarnessId, LayoutNode, Sidebar};
+use gpui::{AnyElement, Context, ElementId, Pixels, Size, div, prelude::*, px};
+use termden_core::{Axis, Config, HarnessId, HarnessKind, LayoutNode, Sidebar};
 
 use crate::state::TermdenApp;
 use crate::tile;
+use crate::widgets::kind_badge;
 
 /// A simple rectangle in window coordinates. Kept separate from GPUI's
 /// `Bounds` so layout math stays plain and testable.
@@ -190,46 +191,87 @@ pub fn render(
                 .map(|(id, tile_rect)| tile::render(app, id, tile_rect.relative_to(rect), cx)),
         )
         .children(divider_handles(app, rect, cx))
-        .children(empty.then(|| empty_state(app)))
+        .children(empty.then(|| empty_state(app, cx)))
         .into_any_element()
 }
 
-fn empty_state(app: &TermdenApp) -> AnyElement {
+fn empty_state(app: &TermdenApp, cx: &mut Context<TermdenApp>) -> AnyElement {
     let theme = &app.theme;
+    let ws = app.active;
+    let hover_bg = theme.surface0;
 
     div()
         .size_full()
+        .overflow_hidden()
+        .p(px(16.))
         .flex()
         .flex_col()
         .items_center()
         .justify_center()
-        .gap(px(10.))
+        .gap(px(14.))
         .child(
             div()
-                .w(px(38.))
-                .h(px(38.))
-                .rounded(px(11.))
-                .border_1()
-                .border_color(theme.text.opacity(0.08))
                 .flex()
+                .flex_col()
                 .items_center()
-                .justify_center()
-                .text_size(theme.ui(16.))
-                .text_color(theme.overlay)
-                .font_family(crate::widgets::ICON_FONT)
-                .child(crate::widgets::icons::TERMINAL),
+                .gap(px(4.))
+                .text_center()
+                .child(
+                    div()
+                        .text_size(theme.ui(14.))
+                        .text_color(theme.text)
+                        .child("Start an agent"),
+                )
+                .child(
+                    div()
+                        .text_size(theme.ui(10.5))
+                        .text_color(theme.overlay)
+                        .child("Nothing is running in this workspace yet"),
+                ),
         )
         .child(
             div()
-                .text_size(theme.ui(12.))
-                .text_color(theme.subtext)
-                .child("No harnesses in this workspace"),
+                .max_w_full()
+                .flex()
+                .flex_wrap()
+                .justify_center()
+                .gap(px(10.))
+                .children(HarnessKind::ALL.into_iter().map(|kind| {
+                    div()
+                        .id(ElementId::named_usize("start-kind", kind as usize))
+                        .min_w(theme.ui(112.))
+                        .flex_shrink_0()
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .gap(px(7.))
+                        .py(px(14.))
+                        .px(px(8.))
+                        .rounded(px(10.))
+                        .border_1()
+                        .border_color(theme.text.opacity(0.08))
+                        .cursor_pointer()
+                        .hover(move |style| style.bg(hover_bg))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.add_harness(ws, kind);
+                            cx.notify();
+                        }))
+                        .child(kind_badge(kind, theme))
+                        .child(
+                            div()
+                                .text_size(theme.ui(12.))
+                                .text_color(theme.text)
+                                .whitespace_nowrap()
+                                .child(kind.label()),
+                        )
+                })),
         )
         .child(
             div()
                 .text_size(theme.ui(10.))
                 .text_color(theme.overlay)
-                .child("start one from the panel or ask an agent"),
+                .text_center()
+                .child("or ask an agent in another workspace to start one"),
         )
         .into_any_element()
 }
