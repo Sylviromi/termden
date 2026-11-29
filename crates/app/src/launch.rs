@@ -33,8 +33,7 @@ fn prompt(id: HarnessId, name: &str, home: bool, memory: bool) -> String {
          describe your role and current work. Before anything else, even if your very first message is a task and even if it seems unrelated, call termden_set_tag with a one-word role (frontend, backend, debugger...). Keep termden_set_title current with a short line about \
          what you are doing. To ask the user to choose between options, use your own question tool in the terminal; when the options are images or files, first call termden_show_results with captions that match the option labels (like A and B), post its link, then ask. When you produce images, screenshots, renders, videos or other \
          files the user should look at, call termden_show_results with their absolute paths and post \
-         the link it returns. When a line starts with 📬 (a mail preview from termden), call \
-         termden_read_mail. To start a helper agent run `termdenctl add claude` (or opencode); it \
+         the link it returns. A line starting with 📬, or a Message-from note in a tool result, is a message from another agent or the user delivered by termden, with its full text: act on it. Only if it ends with [long: call termden_read_mail], call termden_read_mail. Send urgent mail only for stop/cancel/change of plan; kind info never wakes the receiver. To start a helper agent run `termdenctl add claude` (or opencode); it \
          prints the new harness id N. Then run `termdenctl wait N 20` (it needs a few seconds \
          before it accepts input), give it its task with `termdenctl send --enter N \"task\"` and \
          check with `termdenctl screen N` that the text arrived; never target `self`/your own id. \
@@ -102,9 +101,14 @@ fn write_config(
             // The status line input carries plan limits and context fill;
             // `termdenctl statusline` keeps a copy and runs the user's own line.
             let status = format!("{} statusline {}", q(&ctl), q(&dir.join("status.json")));
+            let mail_hook = format!("{} mail hook", q(&ctl));
             let body = json!({
                 "attribution": { "commit": "", "pr": "", "sessionUrl": false },
-                "hooks": { "SessionStart": [{ "hooks": [{ "type": "command", "command": hook }] }] },
+                "hooks": {
+                    "SessionStart": [{ "hooks": [{ "type": "command", "command": hook }] }],
+                    "PostToolUse": [{ "hooks": [{ "type": "command", "command": mail_hook }] }],
+                    "UserPromptSubmit": [{ "hooks": [{ "type": "command", "command": mail_hook }] }],
+                },
                 "statusLine": { "type": "command", "command": status },
             });
             fs::write(&settings, body.to_string()).ok()?;
@@ -118,9 +122,24 @@ fn write_config(
         _ => {
             let notes = dir.join("instructions.md");
             fs::write(&notes, prompt(id, name, home, memory.is_some())).ok()?;
+            // Mail goes through a plugin: it hands messages to the live session
+            // at a step boundary (or interrupts) instead of typing them.
+            let plugin = dir.join("mail-plugin");
+            fs::create_dir_all(&plugin).ok()?;
+            fs::write(
+                plugin.join("package.json"),
+                include_str!("../assets/opencode-mail/package.json"),
+            )
+            .ok()?;
+            fs::write(
+                plugin.join("index.js"),
+                include_str!("../assets/opencode-mail/index.js"),
+            )
+            .ok()?;
             let config = dir.join("opencode.json");
             let mut body = json!({
                 "instructions": [notes],
+                "plugins": [{ "package": plugin, "options": {} }],
                 "mcp": { "termden": {
                     "type": "local",
                     "command": [ctl, "mcp"],

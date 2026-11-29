@@ -204,8 +204,11 @@ Claude Code and opencode tiles started by termden get a `termden` MCP server
 (per-process config; your global settings are untouched):
 
 - `termden_agents`, `termden_read_screen`: see the other tiles.
-- `termden_send_mail`, `termden_read_mail`: mailboxes. An idle agent gets a
-  one-line `📬 sender: preview…` typed into its prompt, never over your draft.
+- `termden_send_mail`, `termden_read_mail`: mailboxes. A message carries
+  its full text (up to 500 chars) and a `kind`: `info` never wakes anyone, `ask`
+  wakes an idle agent, `urgent` also interrupts a busy one. Claude gets mail
+  mid-turn through a hook; others get one `📬 from …: text` line typed into the
+  prompt, never over your draft.
 - `termden_set_tag|title`: role and current work shown in the sidebar (names and
   pronouns are assigned by termden).
 - `termden_show_results`: shows you what an agent made or captured (images,
@@ -269,7 +272,7 @@ model and layout tree.
 - **GPUI 0.2.2 only.** `gpui-component` 0.9 is built on `gpui-pre` 0.3.11, a
   separate pinned Zed snapshot. The design system here is intentionally local.
 - **Messaging:** hybrid. Messages land in a per-agent mailbox; an idle harness
-  gets a short notice and the agent pulls the full text through an MCP tool.
+  gets the text typed in (long ones: a preview, pulled via MCP); Claude also gets it as hook context.
 - **Agent permissions:** agents may spawn/kill harnesses in their own
   workspace, create workspaces under an allowed root, and message anyone.
   They may **not** move or resize tiles.

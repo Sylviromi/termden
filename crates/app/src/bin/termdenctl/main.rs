@@ -219,9 +219,9 @@ fn mail(args: &[String], me: Option<&str>) -> Result<(), String> {
     let from = me.unwrap_or("0");
     match args {
         [cmd, to, text @ ..] if cmd == "send" && !text.is_empty() => {
-            mail_send(from, to, &text.join(" "))?;
-            println!("delivered");
+            println!("{}", mail_send(from, to, &text.join(" "), "ask")?);
         }
+        [cmd] if cmd == "hook" => mail_hook(me)?,
         [cmd, rest @ ..] if cmd == "read" => {
             let who = rest
                 .first()
@@ -245,9 +245,47 @@ fn mail(args: &[String], me: Option<&str>) -> Result<(), String> {
     Ok(())
 }
 
-fn mail_send(from: &str, to: &str, text: &str) -> Result<(), String> {
-    let body = serde_json::json!({ "from": from, "to": to, "text": text });
-    request(&format!("mail-send {body}")).map(drop)
+/// Claude hook (PostToolUse, UserPromptSubmit): unread mail goes to the agent
+/// as extra context, so it sees it mid-turn without any typing. Silent when
+/// there is nothing or termden is not reachable: a hook must never break a turn.
+fn mail_hook(me: Option<&str>) -> Result<(), String> {
+    let mut input = String::new();
+    let _ = std::io::stdin().read_to_string(&mut input);
+    let event = serde_json::from_str::<serde_json::Value>(&input)
+        .ok()
+        .and_then(|v| v["hook_event_name"].as_str().map(str::to_string))
+        .unwrap_or_else(|| "PostToolUse".into());
+    let Some(me) = me else { return Ok(()) };
+    let Ok(mail) = mail_read(me) else {
+        return Ok(());
+    };
+    if mail.is_empty() {
+        return Ok(());
+    }
+    let mut text = String::new();
+    if mail.iter().any(|m| m["kind"] == "urgent") {
+        text.push_str("URGENT message from another agent or the user: stop what you are doing and handle it first.\n\n");
+    }
+    for m in &mail {
+        text.push_str(&format!(
+            "Message from {}:\n{}\n\n",
+            m["from"].as_str().unwrap_or("?"),
+            m["text"].as_str().unwrap_or("")
+        ));
+    }
+    println!(
+        "{}",
+        serde_json::json!({ "hookSpecificOutput": {
+            "hookEventName": event,
+            "additionalContext": text.trim_end(),
+        }})
+    );
+    Ok(())
+}
+
+fn mail_send(from: &str, to: &str, text: &str, kind: &str) -> Result<String, String> {
+    let body = serde_json::json!({ "from": from, "to": to, "text": text, "kind": kind });
+    request(&format!("mail-send {body}"))
 }
 
 fn mail_read(who: &str) -> Result<Vec<serde_json::Value>, String> {

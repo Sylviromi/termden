@@ -19,10 +19,11 @@ fn tools() -> Value {
         },
         {
             "name": "termden_send_mail",
-            "description": "Send a message to another agent's mailbox. It is delivered when that agent is idle; replies come back the same way. Prefer this over typing into their terminal.",
+            "description": "Send a message to another agent's mailbox. The full text reaches them (typed into an idle agent's prompt, or handed over at a busy agent's next tool call), so write it self-contained and say how to reply. Prefer this over typing into their terminal. `kind` sets how much attention it takes: info (never wakes anyone, seen at their next step), ask (default; wakes an idle agent), urgent (also interrupts a busy agent: use for stop/cancel/change of plan).",
             "inputSchema": { "type": "object", "required": ["to", "text"], "properties": {
                 "to": text("agent id or name"),
                 "text": text("the message; say what you need and how to reply"),
+                "kind": json!({ "type": "string", "enum": ["info", "ask", "urgent"], "description": "default ask" }),
             }},
         },
         {
@@ -93,10 +94,12 @@ fn call(name: &str, args: &Value) -> Result<String, String> {
             }
             Ok(json!(out).to_string())
         }
-        "termden_send_mail" => {
-            mail_send(&me, &arg("to")?, &arg("text")?)?;
-            Ok("delivered".into())
-        }
+        "termden_send_mail" => mail_send(
+            &me,
+            &arg("to")?,
+            &arg("text")?,
+            args["kind"].as_str().unwrap_or("ask"),
+        ),
         "termden_show_results" => {
             let body = json!({
                 "from": me, "title": args["title"], "description": args["description"],

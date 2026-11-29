@@ -68,6 +68,8 @@ pub struct TermdenApp {
     pub mail: Vec<termden_core::Mail>,
     /// Unread count each harness was last nudged about.
     pub mail_notified: HashMap<HarnessId, u16>,
+    pub urgent_since: HashMap<HarnessId, Instant>,
+    pub mail_plugin: HashMap<HarnessId, Instant>,
     pub drag: Option<DragState>,
     pub drop_target: Option<(HarnessId, DropZone)>,
     /// Bumped on a timer; drives spinners and the cursor blink.
@@ -214,6 +216,8 @@ impl TermdenApp {
             focused: state.focused,
             mail: state.mail,
             mail_notified: HashMap::new(),
+            urgent_since: HashMap::new(),
+            mail_plugin: HashMap::new(),
             drag: None,
             drop_target: None,
             tick: 0,

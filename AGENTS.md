@@ -341,12 +341,21 @@ To add one: put its Ghostty theme file name, id and display name in
   its SSE event stream. Never edit `~/.claude` or the user's global opencode
   config.
 - **Memory:** when `rhodon-mcp` is on `PATH`, claude/opencode tiles in a non-Home workspace get a `rhodon` MCP server that is `termdenctl memory <folder name>`, a proxy pinning every call to that project folder of the Rhodon agent vault (hides `project`/`*`, adds `compact`) plus one prompt sentence. Tools only: agents with a shell can still read the vault on disk.
-- **Messaging:** hybrid. Every agent has a mailbox; an idle harness gets a short
-  "you have mail" notice in its terminal, and the full text is pulled via an MCP
-  tool. Cross-workspace messages are allowed but explicitly addressed. The
-  notice is typed only into a prompt that is empty and has been quiet for a
+- **Messaging:** hybrid. Every agent has a mailbox; messages have a
+  `kind` (`MailKind`: info never wakes, ask wakes an idle agent, urgent also
+  interrupts a busy one with Esc after a 3s grace). Claude
+  tiles get unread mail as `additionalContext` from `PostToolUse` and
+  `UserPromptSubmit` hooks (`termdenctl mail hook`), mid-turn, no typing. opencode tiles load a
+  per-tile plugin (`assets/opencode-mail`, registered in the tile's
+  `OPENCODE_CONFIG`) that polls `mail-pull` and hands mail to the live session
+  with `session.prompt` (steer) / `session.interrupt`; while it polls (6s),
+  termden does not type for that tile. For idle agents (and as fallback)
+  `mail::compose` types one `📬 from X: text` line
+  with the full text (<= 500 chars, marked read when typed; longer ones are a
+  preview + `termden_read_mail`). Cross-workspace messages are allowed but
+  explicitly addressed. Typing happens only into a prompt that is empty and has been quiet for a
   while (`Session::draft`, `Session::last_human`, `Session::prompt_is_empty`):
-  the human's unsent draft must never be merged with a nudge or submitted by it,
+  the human's unsent draft must never be merged with typed mail or submitted by it,
   and the activity feed says when mail is being held for that reason.
 - **Control plane:** unix socket at `$XDG_RUNTIME_DIR/termden/sock` (0700, peer
   credentials checked), JSON-RPC, wrapped by `termdenctl` and an MCP server.

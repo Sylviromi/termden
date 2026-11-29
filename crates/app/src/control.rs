@@ -15,7 +15,7 @@ use alacritty_terminal::term::TermMode;
 use gpui::{Context, Keystroke};
 use serde_json::json;
 use termden_core::state::control_socket;
-use termden_core::{HarnessId, HarnessKind, WorkspaceId};
+use termden_core::{HarnessId, HarnessKind, MailKind, WorkspaceId};
 
 use crate::pty;
 use crate::state::TermdenApp;
@@ -115,7 +115,7 @@ commands (<h> is a harness id or name; <ws> a workspace id or name):
   activate <ws>              switch workspace (also loads an unloaded one)
   unload <ws>                put a workspace away (not Home); tmux keeps running
   rename-workspace <ws> <n>  rename a workspace
-  mail-send <json>           deliver {from,to,text} (JSON keys, from may be 0)
+  mail-send <json>           deliver {from,to,text,kind?} (kind info|ask|urgent; from may be 0)
   mail-read <h>              JSON: unread messages for <h>, marked read
   log <h|0> <text>           post a line to the activity feed
   settings [close|themes]    open (or close) the settings popup; `themes` opens the theme panel
@@ -358,15 +358,24 @@ impl TermdenApp {
                 if from == Some(to) {
                     return "error: cannot message yourself".into();
                 }
-                self.send_mail(from, to, text);
-                "ok".into()
+                let kind = match body["kind"].as_str() {
+                    None => MailKind::Ask,
+                    Some(kind) => match MailKind::parse(kind) {
+                        Some(kind) => kind,
+                        None => return "error: kind must be info, ask or urgent".into(),
+                    },
+                };
+                self.send_mail(from, to, text, kind).into()
             }
-            "mail-read" => match self.find_harness(arg) {
+            "mail-read" | "mail-pull" => match self.find_harness(arg) {
                 Some(id) => {
+                    if verb == "mail-pull" {
+                        self.mail_plugin.insert(id, std::time::Instant::now());
+                    }
                     let mail: Vec<_> = self
                         .read_mail(id)
                         .into_iter()
-                        .map(|m| json!({ "from": m.from, "text": m.text }))
+                        .map(|m| json!({ "from": m.from, "text": m.text, "kind": m.kind }))
                         .collect();
                     json!(mail).to_string()
                 }

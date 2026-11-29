@@ -222,6 +222,30 @@ pub struct Mail {
     pub text: String,
     #[serde(default)]
     pub read: bool,
+    #[serde(default)]
+    pub kind: MailKind,
+}
+
+/// How much attention a message may take: `Info` never wakes anyone, `Ask`
+/// wakes an idle agent, `Urgent` also interrupts a working one.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MailKind {
+    Info,
+    #[default]
+    Ask,
+    Urgent,
+}
+
+impl MailKind {
+    pub fn parse(text: &str) -> Option<Self> {
+        match text {
+            "info" => Some(Self::Info),
+            "ask" => Some(Self::Ask),
+            "urgent" => Some(Self::Urgent),
+            _ => None,
+        }
+    }
 }
 
 /// One line of the activity feed. Persisted so a reload keeps the history.

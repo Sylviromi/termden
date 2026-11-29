@@ -5,16 +5,28 @@
 use std::time::{Duration, Instant};
 
 use gpui::{Context, Timer};
-use termden_core::{HarnessId, HarnessKind, HarnessStatus, Mail};
+use termden_core::{HarnessId, HarnessKind, HarnessStatus, Mail, MailKind};
 
 use crate::state::{Mode, TermdenApp};
 
 const KEEP_READ: usize = 100;
 /// How long the human must have been quiet before a nudge may be typed.
 const HUMAN_QUIET: Duration = Duration::from_secs(5);
+/// Longest message typed whole; longer ones are previewed and pulled.
+const INLINE_MAX: usize = 500;
+/// How long urgent mail may wait for a busy agent's hook before we interrupt.
+/// An opencode tile whose plugin pulled this recently gets mail from it, not keystrokes.
+const PLUGIN_ALIVE: Duration = Duration::from_secs(6);
+const URGENT_GRACE: Duration = Duration::from_secs(3);
 
 impl TermdenApp {
-    pub fn send_mail(&mut self, from: Option<HarnessId>, to: HarnessId, text: String) {
+    pub fn send_mail(
+        &mut self,
+        from: Option<HarnessId>,
+        to: HarnessId,
+        text: String,
+        kind: MailKind,
+    ) -> &'static str {
         let sender_color = from
             .and_then(|id| self.harness(id))
             .map(|(w, h)| h.color.unwrap_or(w.accent));
@@ -46,6 +58,7 @@ impl TermdenApp {
             from,
             text,
             read: false,
+            kind,
         });
         let mut excess = self
             .mail
@@ -60,6 +73,21 @@ impl TermdenApp {
         });
         self.sync_unread();
         self.save();
+        let idle = self
+            .harness(to)
+            .is_some_and(|(_, h)| h.status == HarnessStatus::Idle);
+        match (kind, idle) {
+            (MailKind::Info, _) => {
+                "sent; it sees this at its next step or turn, without being woken"
+            }
+            (_, true) => "sent; the agent is idle and gets it within moments",
+            (MailKind::Urgent, false) => {
+                "sent; the agent is busy, it gets it at its next tool call or is interrupted within seconds"
+            }
+            (_, false) => {
+                "queued; the agent is busy and gets it at its next step or when it goes idle"
+            }
+        }
     }
 
     /// Unread mail for `id`, marked read.
@@ -86,119 +114,214 @@ impl TermdenApp {
         }
     }
 
-    /// Type a one-line nudge into agents that are idle and have unread mail.
-    /// Shells are skipped (typing there would run a command).
+    /// Type unread mail into agents that are idle (or, for urgent mail, busy
+    /// and not reading it through their hook). Shells are skipped (typing there
+    /// would run a command).
     pub fn notify_mail(&mut self, cx: &mut Context<Self>) {
         if self.mode != Mode::Live {
             return;
         }
-        let pending: Vec<(HarnessId, u16)> = self
+        let ids: Vec<HarnessId> = self
             .workspaces
             .iter()
             .flat_map(|w| &w.harnesses)
-            .filter(|h| h.unread > 0)
-            .map(|h| (h.id, h.unread))
+            .map(|h| h.id)
             .collect();
-        self.mail_notified
-            .retain(|id, _| pending.iter().any(|(p, _)| p == id));
-        for (id, unread) in pending {
+        for id in ids {
+            let (wake, urgent) = wake_state(&self.mail, id);
+            if urgent == 0 {
+                self.urgent_since.remove(&id);
+            }
+            if wake == 0 {
+                self.mail_notified.remove(&id);
+                continue;
+            }
             let Some((_, harness)) = self.harness(id) else {
                 continue;
             };
-            if harness.kind == HarnessKind::Shell
-                || harness.status != HarnessStatus::Idle
-                || self.mail_notified.get(&id).is_some_and(|n| *n >= unread)
+            let (kind, status) = (harness.kind, harness.status);
+            let plugin_owns = self
+                .mail_plugin
+                .get(&id)
+                .is_some_and(|seen| seen.elapsed() < PLUGIN_ALIVE);
+            if kind == HarnessKind::Shell
+                || plugin_owns
+                || self.mail_notified.get(&id).is_some_and(|n| *n >= wake)
             {
                 continue;
             }
-            let Some(session) = self.sessions.get_mut(&id).filter(|s| !s.exited) else {
-                continue;
-            };
-            // Never type over the human. A nudge lands in the agent's prompt,
-            // so it would be merged with anything the user is composing there
-            // and our Enter would submit their half-written message. Wait for
-            // a prompt that is quiet, empty, and has no unsent draft.
-            if session.last_human.elapsed() < HUMAN_QUIET
-                || session.draft > 0
-                || !session.prompt_is_empty()
-            {
+            if status == HarnessStatus::Idle {
+                self.deliver_mail(id, cx);
                 continue;
             }
-            let Some(nudge) = nudge(&self.mail, id) else {
+            // Busy: Claude's hook hands mail over at its next tool call. Only
+            // urgent mail that is still unread after a grace period interrupts.
+            // Never while the agent waits on a dialog: Esc would answer it.
+            if urgent == 0 || status != HarnessStatus::Working {
                 continue;
-            };
-            let Some(session) = self.sessions.get_mut(&id) else {
+            }
+            let since = *self.urgent_since.entry(id).or_insert_with(Instant::now);
+            if since.elapsed() < URGENT_GRACE || !self.can_type(id) {
                 continue;
-            };
-            session.inject(nudge.into_bytes());
-            self.mail_notified.insert(id, unread);
-            let sent = Instant::now();
-            // Separate keystroke so TUIs submit instead of treating it as a paste.
+            }
+            self.urgent_since.insert(id, Instant::now());
+            let presses = if kind == HarnessKind::OpenCode { 2 } else { 1 };
             cx.spawn(async move |this, cx| {
-                Timer::after(Duration::from_millis(150)).await;
-                let _ = this.update(cx, |this, _| {
-                    let Some(session) = this.sessions.get_mut(&id) else {
-                        return;
-                    };
-                    // The human started typing in the gap: leave the nudge for
-                    // them to see, but do not submit whatever is in the prompt.
-                    if session.last_human > sent {
-                        return;
-                    }
-                    session.inject(&b"\r"[..]);
-                    session.draft = 0;
-                });
+                for _ in 0..presses {
+                    let _ = this.update(cx, |this, _| {
+                        if let Some(session) = this.sessions.get_mut(&id) {
+                            session.inject(&b"\x1b"[..]);
+                        }
+                    });
+                    Timer::after(Duration::from_millis(150)).await;
+                }
+                Timer::after(Duration::from_millis(300)).await;
+                let _ = this.update(cx, |this, cx| this.deliver_mail(id, cx));
             })
             .detach();
         }
     }
+
+    /// Never type over the human. Mail lands in the agent's prompt, so it would
+    /// be merged with anything the user is composing there and our Enter would
+    /// submit their half-written message. Needs a prompt that is quiet, empty,
+    /// and has no unsent draft.
+    fn can_type(&self, id: HarnessId) -> bool {
+        self.sessions.get(&id).is_some_and(|s| {
+            !s.exited
+                && s.last_human.elapsed() >= HUMAN_QUIET
+                && s.draft == 0
+                && s.prompt_is_empty()
+        })
+    }
+
+    /// Type the unread mail into the prompt and submit it. Mail is marked read
+    /// only here, once it is really typed.
+    fn deliver_mail(&mut self, id: HarnessId, cx: &mut Context<Self>) {
+        if !self.can_type(id) {
+            return;
+        }
+        let Some(text) = compose(&mut self.mail, id) else {
+            return;
+        };
+        self.mail_notified.insert(id, wake_state(&self.mail, id).0);
+        self.sync_unread();
+        self.save();
+        let Some(session) = self.sessions.get_mut(&id) else {
+            return;
+        };
+        session.inject(text.into_bytes());
+        let sent = Instant::now();
+        // Separate keystroke so TUIs submit instead of treating it as a paste.
+        cx.spawn(async move |this, cx| {
+            Timer::after(Duration::from_millis(150)).await;
+            let _ = this.update(cx, |this, _| {
+                let Some(session) = this.sessions.get_mut(&id) else {
+                    return;
+                };
+                // The human started typing in the gap: leave the text for
+                // them to see, but do not submit whatever is in the prompt.
+                if session.last_human > sent {
+                    return;
+                }
+                session.inject(&b"\r"[..]);
+                session.draft = 0;
+            });
+        })
+        .detach();
+    }
 }
 
-/// "📬 sender: first words of the newest unread mail… (+N more)". Control
-/// characters are dropped: mail text is typed into a terminal.
-fn nudge(mail: &[Mail], to: HarnessId) -> Option<String> {
-    let unread: Vec<&Mail> = mail.iter().filter(|m| m.to == to && !m.read).collect();
-    let last = unread.last()?;
-    let text: String = last
-        .text
+/// (unread mail that may wake the agent, how many of those are urgent).
+fn wake_state(mail: &[Mail], to: HarnessId) -> (u16, u16) {
+    let wake = mail
+        .iter()
+        .filter(|m| m.to == to && !m.read && m.kind != MailKind::Info);
+    let urgent = wake.clone().filter(|m| m.kind == MailKind::Urgent).count();
+    (wake.count() as u16, urgent as u16)
+}
+
+fn one_line(text: &str) -> String {
+    let text: String = text
         .chars()
         .map(|c| if c.is_whitespace() { ' ' } else { c })
         .filter(|c| !c.is_control())
         .collect();
-    let mut preview: String = text.chars().take(60).collect();
-    if text.chars().count() > 60 {
-        preview.push('…');
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// One typed line carrying the unread mail itself, so the agent needs no
+/// `termden_read_mail` round trip. Short messages are marked read; long ones
+/// are only previewed. None when nothing there may wake the agent (info mail
+/// rides along with a wake-up but never causes one).
+fn compose(mail: &mut [Mail], to: HarnessId) -> Option<String> {
+    if wake_state(mail, to).0 == 0 {
+        return None;
     }
-    let from: String = last.from.chars().filter(|c| !c.is_control()).collect();
-    let more = match unread.len() {
-        1 => String::new(),
-        n => format!(" (+{} more)", n - 1),
-    };
-    Some(format!("📬 {from}: {preview}{more}"))
+    let mut parts = Vec::new();
+    for m in mail.iter_mut().filter(|m| m.to == to && !m.read) {
+        let text = one_line(&m.text);
+        let from = one_line(&m.from);
+        let urgent = if m.kind == MailKind::Urgent {
+            " (URGENT)"
+        } else {
+            ""
+        };
+        if text.chars().count() <= INLINE_MAX {
+            m.read = true;
+            parts.push(format!("📬 from {from}{urgent}: {text}"));
+        } else {
+            let preview: String = text.chars().take(60).collect();
+            parts.push(format!(
+                "📬 from {from}{urgent}: {preview}… [long: call termden_read_mail]"
+            ));
+        }
+    }
+    Some(parts.join(" "))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[test]
-    fn nudge_previews_newest_unread() {
-        let to = HarnessId::new(7);
-        let m = |text: &str, read| Mail {
+    fn m(to: HarnessId, text: &str, kind: MailKind) -> Mail {
+        Mail {
             to,
             from: "user".into(),
             text: text.into(),
-            read,
-        };
-        assert_eq!(nudge(&[m("old", true)], to), None);
+            read: false,
+            kind,
+        }
+    }
+
+    #[test]
+    fn compose_inlines_short_mail_and_previews_long() {
+        let to = HarnessId::new(7);
+        let long = "x".repeat(INLINE_MAX + 1);
+        let mut mail = vec![
+            m(to, "line\none\x1b[2J", MailKind::Ask),
+            m(to, &long, MailKind::Urgent),
+        ];
         assert_eq!(
-            nudge(&[m("a", false), m("line\none\x1b[2J", false)], to).as_deref(),
-            Some("📬 user: line one[2J (+1 more)")
+            compose(&mut mail, to),
+            Some(format!(
+                "📬 from user: line one[2J 📬 from user (URGENT): {}… [long: call termden_read_mail]",
+                "x".repeat(60)
+            ))
         );
-        let long = "x".repeat(70);
+        assert!(mail[0].read && !mail[1].read);
+    }
+
+    #[test]
+    fn info_mail_rides_along_but_never_wakes() {
+        let to = HarnessId::new(7);
+        let mut mail = vec![m(to, "fyi", MailKind::Info)];
+        assert_eq!(compose(&mut mail, to), None);
+        assert!(!mail[0].read);
+        mail.push(m(to, "do it", MailKind::Ask));
         assert_eq!(
-            nudge(&[m(&long, false)], to),
-            Some(format!("📬 user: {}…", "x".repeat(60)))
+            compose(&mut mail, to).as_deref(),
+            Some("📬 from user: fyi 📬 from user: do it")
         );
     }
 }
