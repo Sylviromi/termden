@@ -5,6 +5,13 @@ publishes the section for a tag as its release notes, and the in-app update
 popup shows it: write a `## vX.Y.Z` section before tagging (CI refuses tags
 without one). Keep it to what users notice, one line each.
 
+## v0.9.0
+
+- Better agent-to-agent messages: they carry their full text (no more "you have mail" followed by a lookup), and a sender can mark one `info` (never wakes anyone), `ask` (default) or `urgent` (stop, cancel: interrupts a busy agent)
+- Claude agents receive mail between tool calls, mid-turn, through a hook; opencode agents get it through a small per-tile plugin that steers or interrupts the live session. Mail is only marked read once it was really handed over
+- opencode tiles now show their real working/idle state instead of a guess from screen activity
+- The results viewer opens images in a page with zoom, pan and arrow keys; images on the stable link load again
+
 ## v0.8.2
 
 - Much faster redraws while Claude works: its spinner and tree glyphs (`✻ ⎿ ⏵`) are drawn from a bundled symbol font instead of a search through every installed font on each frame
