@@ -5,6 +5,13 @@ publishes the section for a tag as its release notes, and the in-app update
 popup shows it: write a `## vX.Y.Z` section before tagging (CI refuses tags
 without one). Keep it to what users notice, one line each.
 
+## v0.11.1
+
+- Phone: when an agent asks you something or wants permission, the chat shows its choices as buttons; tap one to answer
+- Phone: close an agent from its tile (with a confirm)
+- Phone: workspaces you put away are listed folded at the bottom of the home screen; tap one to load it. New workspaces come from your Home agent
+- Phone: the key bar (Esc, Ctrl C, Tab, arrows) is gone; the Terminal tab stays for a look at what is happening
+
 ## v0.11.0
 
 - termden now runs a background service that owns your workspaces, agents and messages, so everything keeps going with the window closed: agents still message each other and you, and the phone app still shows chats, sends messages and gets notifications. Reopen the window and it is all there. Agents were already kept alive by tmux; now the rest is too
