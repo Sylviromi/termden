@@ -17,6 +17,25 @@
   color-scheme: dark;
 }
 
+/* Alternate themes, cycled by the header palette button; same tokens as
+   Mocha above, so every rule in this file applies unchanged. */
+html[data-theme="everforest"] {
+  --crust: #232a2e; --mantle: #2d353b; --base: #343f44; --surface0: #3d484d; --surface1: #475258;
+  --overlay: #7a8478; --subtext: #9da9a0; --text: #d3c6aa;
+  --red: #e67e80; --green: #a7c080; --yellow: #dbbc7f; --blue: #7fbbb3; --mauve: #d699b6;
+}
+html[data-theme="nord"] {
+  --crust: #242933; --mantle: #2e3440; --base: #3b4252; --surface0: #434c5e; --surface1: #4c566a;
+  --overlay: #616e88; --subtext: #d8dee9; --text: #eceff4;
+  --red: #bf616a; --green: #a3be8c; --yellow: #ebcb8b; --blue: #81a1c1; --mauve: #b48ead;
+}
+html[data-theme="latte"] {
+  --crust: #dce0e8; --mantle: #e6e9ef; --base: #eff1f5; --surface0: #ccd0da; --surface1: #bcc0cc;
+  --overlay: #9ca0b0; --subtext: #6c6f85; --text: #4c4f69;
+  --red: #d20f39; --green: #40a02b; --yellow: #df8e1d; --blue: #1e66f5; --mauve: #8839ef;
+  color-scheme: light;
+}
+
 @font-face { font-family: "Noto Sans"; src: url(sans.ttf); font-weight: 400; }
 @font-face { font-family: "Noto Sans"; src: url(sans-medium.ttf); font-weight: 600; }
 @font-face { font-family: "JetBrainsMono NF"; src: url(mono.ttf); }
@@ -151,8 +170,11 @@ input:focus, textarea:focus { border-color: var(--blue); }
 }
 #screen.fit { white-space: pre-wrap; word-break: break-all; }
 .controls { background: var(--mantle); border-top: 1px solid var(--surface0); padding: 8px; display: flex; flex-direction: column; gap: 8px; }
+.say-status { margin: 0; min-height: 14px; font-size: 11px; color: var(--subtext); text-align: right; }
+.say-status:empty { visibility: hidden; }
 .say { display: flex; gap: 8px; position: relative; }
 #say-go { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+#say-go.interrupt { background: var(--red); }
 .send-menu { position: absolute; right: 0; bottom: calc(100% + 8px); padding: 6px; background: var(--surface0); border-radius: var(--radius); box-shadow: 0 6px 20px rgb(0 0 0 / 0.45); z-index: 5; }
 .send-menu button { min-height: 44px; padding: 0 16px; background: transparent; color: var(--text); font-weight: 600; white-space: nowrap; }
 .say input { flex: 1; min-width: 0; }
@@ -165,6 +187,11 @@ html.scanning .screen { display: none !important; }
 .scanner .frame { width: 72vw; height: 72vw; border: 3px solid var(--blue); border-radius: 20px; }
 .scanner button { min-width: 140px; background: rgba(17, 17, 27, 0.8); }
 
+/* Image lightbox: tap a chat image to open it, pinch or drag to zoom and
+   pan, tap again (unzoomed) or back to close. */
+.lightbox { position: fixed; inset: 0; z-index: 20; background: rgba(0, 0, 0, 0.92); display: flex; align-items: center; justify-content: center; overflow: hidden; touch-action: none; }
+.lightbox img { max-width: 100%; max-height: 100%; touch-action: none; }
+
 /* Update banner */
 .update { display: flex; align-items: center; gap: 12px; margin: 12px 16px 0; padding: 10px 10px 10px 14px; background: var(--base); border: 1px solid var(--surface0); border-radius: var(--radius); font-size: 13px; }
 .update span { flex: 1; }
@@ -175,17 +202,25 @@ html.scanning .screen { display: none !important; }
 .tabs button { flex: 1; min-height: 36px; font-size: 14px; background: transparent; color: var(--subtext); }
 .tabs button[aria-selected="true"] { background: var(--surface0); color: var(--text); font-weight: 600; }
 
-.chat { flex: 1; overflow-y: auto; padding: 14px 12px; display: flex; flex-direction: column; gap: 10px; overscroll-behavior: contain; }
+.chat { flex: 1; overflow-y: auto; padding: 14px 12px; display: flex; flex-direction: column; gap: 14px; overscroll-behavior: contain; }
 .msg { max-width: 92%; padding: 10px 13px; border-radius: 16px; overflow-wrap: anywhere; }
 .msg.user { align-self: flex-end; background: var(--surface0); border-bottom-right-radius: 6px; white-space: pre-wrap; }
 .msg.assistant { align-self: stretch; max-width: none; background: var(--base); border-bottom-left-radius: 6px; }
+.msg.assistant.clamped { max-height: 280px; overflow: hidden; position: relative; cursor: pointer; padding-bottom: 34px; }
+.msg.assistant.clamped::after {
+  content: "Show more"; position: absolute; left: 0; right: 0; bottom: 0; height: 44px;
+  display: flex; align-items: flex-end; justify-content: center; padding-bottom: 8px;
+  font-size: 12px; font-weight: 600; color: var(--blue);
+  background: linear-gradient(to bottom, transparent, var(--base) 60%);
+}
+.msg.assistant.expanded { max-height: none; }
 .msg p { margin: 0 0 8px; }
 .msg p:last-child, .msg ul:last-child, .msg pre:last-child { margin-bottom: 0; }
 .msg .md-h { font-weight: 600; }
 .msg ul { margin: 0 0 8px; padding-left: 20px; }
 .msg code { font-size: 12px; }
 .md-code { margin: 0 0 8px; padding: 10px; background: var(--crust); border-radius: 8px; overflow-x: auto; font: 12px/1.4 "JetBrainsMono NF", "Adwaita Mono", monospace; }
-.tool { display: flex; gap: 8px; align-items: baseline; padding: 0 4px; margin: -5px 0; font-size: 12px; color: var(--subtext); min-width: 0; }
+.tool { display: flex; gap: 8px; align-items: baseline; padding: 6px 4px; margin: -2px 0; font-size: 13px; color: var(--subtext); min-width: 0; }
 .tool-name { flex: none; font-weight: 600; color: var(--mauve); }
 .tool-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: "JetBrainsMono NF", monospace; }
 .tool.failed .tool-name { color: var(--red); }
@@ -195,10 +230,15 @@ details > summary::-webkit-details-marker { display: none; }
 details.tool > summary { display: flex; gap: 8px; align-items: baseline; min-width: 0; }
 details.tool[open] { margin-bottom: 0; }
 details.tool .md-code { margin: 6px 0 0; max-height: 40vh; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--text); }
-.thinking { align-self: stretch; padding: 0 4px; margin: -5px 0; font-size: 12px; color: var(--overlay); }
+.tool-group { align-self: stretch; padding: 6px 4px; margin: -2px 0; font-size: 13px; color: var(--subtext); }
+.tool-group > summary { display: flex; align-items: baseline; gap: 8px; }
+.tool-group.failed > summary .tool-name { color: var(--red); }
+.tool-group[open] > summary { margin-bottom: 6px; }
+.tool-group-body { display: flex; flex-direction: column; gap: 8px; padding-left: 10px; }
+.thinking { align-self: stretch; padding: 6px 4px; margin: -2px 0; font-size: 13px; color: var(--overlay); }
 .thinking > summary { font-style: italic; }
 .thinking[open] > summary { margin-bottom: 4px; }
-.thought { font-size: 13px; color: var(--subtext); padding-left: 10px; }
+.thought { font-size: 14px; color: var(--subtext); padding-left: 10px; }
 .thought p { margin: 0 0 6px; }
 .msg.queued { opacity: 0.6; }
 .queued-label { display: block; margin-top: 4px; font-size: 11px; color: var(--subtext); text-align: right; }

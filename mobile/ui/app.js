@@ -42,6 +42,20 @@ function harnessById(id) {
   return null;
 }
 
+// Themes: local palettes only, cycled by tapping the header button and kept
+// in the webview's storage; the phone never reads the PC's theme (see
+// termdenctl remote's ALLOWED list).
+const THEMES = ["mocha", "everforest", "nord", "latte"];
+function applyTheme(id) {
+  document.documentElement.dataset.theme = id === "mocha" ? "" : id;
+  localStorage.setItem("theme", id);
+}
+$("theme-cycle").onclick = () => {
+  const cur = localStorage.getItem("theme") || "mocha";
+  applyTheme(THEMES[(THEMES.indexOf(cur) + 1) % THEMES.length]);
+};
+applyTheme(localStorage.getItem("theme") || "mocha");
+
 // Pairing
 
 async function pair(text) {
@@ -197,11 +211,45 @@ async function load(ws) {
   }
 }
 
+async function closeHarness(h) {
+  if (!confirm(`Close ${h.name}? Its terminal and what runs in it end.`)) return;
+  try {
+    await call(`close ${h.id}`);
+    if (await refreshState()) renderHome();
+  } catch (e) {
+    $("home-error").textContent = errText(e);
+  }
+}
+
+// Holding a tile row closes it directly, like holding Send offers to
+// interrupt: a long press is a second, deliberate action, not a mistap.
 function harnessRow(h) {
   const sub = h.agent_title || h.title || (h.kind === "shell" ? "shell" : h.status);
+  let held = false;
+  let holdTimer = null;
   return el(
     "button",
-    { className: "harness", onclick: () => openTile(h.id) },
+    {
+      className: "harness",
+      onclick: () => {
+        if (held) {
+          held = false;
+          return;
+        }
+        openTile(h.id);
+      },
+      onpointerdown: () => {
+        held = false;
+        holdTimer = setTimeout(() => {
+          held = true;
+          closeHarness(h);
+        }, 450);
+      },
+      onpointerup: () => clearTimeout(holdTimer),
+      onpointercancel: () => clearTimeout(holdTimer),
+      onpointerleave: () => clearTimeout(holdTimer),
+      oncontextmenu: (event) => event.preventDefault(),
+    },
     el("span", { className: `dot ${h.status}`, title: h.status }),
     el(
       "div",
@@ -300,7 +348,7 @@ async function pollScreen() {
 
 // An image by key: shown from the cache, or fetched from the PC once.
 function imageNode(id, key) {
-  const img = el("img", { className: "shot", alt: "Image" });
+  const img = el("img", { className: "shot", alt: "Image", onclick: () => openLightbox(img.src) });
   img.onload = () => chatAtEnd && ($("chat").scrollTop = $("chat").scrollHeight);
   img.dataset.key = key;
   if (images.has(key)) img.src = images.get(key);
@@ -351,6 +399,38 @@ function turnNode(turn, id) {
   return node;
 }
 
+// A run of two or more consecutive tool calls collapses into one "N tool
+// calls" row; a single tool call still shows inline, as before.
+function toolGroup(run, id) {
+  const key = `group|${run.map((t) => `${t.tool ?? ""}|${t.text.slice(0, 80)}`).join(",")}`;
+  const failed = run.some((t) => t.error);
+  const node = el(
+    "details",
+    { className: `tool-group${failed ? " failed" : ""}`, open: opened.has(key) },
+    el("summary", {}, el("span", { className: "tool-name", textContent: `${run.length} tool calls` })),
+    el("div", { className: "tool-group-body" }, ...run.map((t) => turnNode(t, id))),
+  );
+  node.ontoggle = () => (node.open ? opened.add(key) : opened.delete(key));
+  return node;
+}
+
+function chatNodes(turns, id) {
+  const nodes = [];
+  for (let i = 0; i < turns.length; ) {
+    if (turns[i].role !== "tool") {
+      nodes.push(turnNode(turns[i], id));
+      i++;
+      continue;
+    }
+    let j = i + 1;
+    while (j < turns.length && turns[j].role === "tool") j++;
+    const run = turns.slice(i, j);
+    nodes.push(run.length > 1 ? toolGroup(run, id) : turnNode(run[0], id));
+    i = j;
+  }
+  return nodes;
+}
+
 async function pollChat() {
   const id = tile;
   const h = harnessById(id);
@@ -368,9 +448,22 @@ async function pollChat() {
     const stick = nearBottom(chat);
     const turns = chatTurns;
     chat.replaceChildren(
-      ...(turns.length ? turns.map((t) => turnNode(t, id)) : [el("p", { className: "empty", textContent: "No messages yet." })]),
+      ...(turns.length ? chatNodes(turns, id) : [el("p", { className: "empty", textContent: "No messages yet." })]),
       ...(h?.status === "working" ? [el("div", { className: "busy", textContent: "Working" })] : []),
     );
+    // A very long answer is capped with a "Show more" fade; tapping it
+    // removes the cap. Measured before the cap applies (280 matches the
+    // .msg.assistant.clamped max-height in style.css), since a clamped
+    // element's own clientHeight would otherwise never look overflowed.
+    for (const msg of chat.querySelectorAll(".msg.assistant:not(.expanded)")) {
+      if (msg.scrollHeight > 280) {
+        msg.classList.add("clamped");
+        msg.onclick = () => {
+          msg.classList.remove("clamped");
+          msg.classList.add("expanded");
+        };
+      }
+    }
     if (stick) chat.scrollTop = chat.scrollHeight;
   }
   // A question or permission prompt lives only on the terminal: its choices
@@ -436,6 +529,7 @@ async function poll() {
   } catch (e) {
     if (tile === id) $("tile-error").textContent = errText(e);
   }
+  if (tile === id) updateSendButton();
 }
 
 function openTile(id) {
@@ -450,6 +544,8 @@ function openTile(id) {
   history.pushState({ tile: id }, "");
   const h = harnessById(id);
   setMode(h && h.kind !== "shell" ? "chat" : "term");
+  $("say-status").textContent = "";
+  updateSendButton();
   let last = Date.now();
   const tick = async () => {
     if (tile !== id) return;
@@ -464,8 +560,93 @@ function openTile(id) {
   timer = setTimeout(tick, mode === "chat" ? CHAT_EVERY : SCREEN_EVERY);
 }
 
+// Image lightbox: tap a chat image to open it full-screen; pinch (two
+// pointers) zooms, drag pans while zoomed, a tap while unzoomed (or no
+// movement) closes it.
+const lightbox = $("lightbox");
+const lightboxImg = $("lightbox-img");
+let lbScale = 1;
+let lbX = 0;
+let lbY = 0;
+let lbStart = null;
+let lbMoved = false;
+const lbPointers = new Map();
+
+function lbApply() {
+  lightboxImg.style.transform = `translate(${lbX}px, ${lbY}px) scale(${lbScale})`;
+}
+function lbSnapshot() {
+  const pts = [...lbPointers.values()];
+  const dist = pts.length === 2 ? Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y) : null;
+  lbStart = {
+    cx: pts.reduce((s, p) => s + p.x, 0) / pts.length,
+    cy: pts.reduce((s, p) => s + p.y, 0) / pts.length,
+    dist,
+    scale: lbScale,
+    x: lbX,
+    y: lbY,
+  };
+}
+function openLightbox(src) {
+  lightboxImg.src = src;
+  lbScale = 1;
+  lbX = lbY = 0;
+  lbApply();
+  lightbox.hidden = false;
+  history.pushState({ lightbox: true }, "");
+}
+function closeLightbox() {
+  if (lightbox.hidden) return;
+  lightbox.hidden = true;
+  if (history.state?.lightbox) history.back();
+}
+lightbox.onpointerdown = (event) => {
+  lightbox.setPointerCapture(event.pointerId);
+  lbPointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
+  lbSnapshot();
+  lbMoved = false;
+};
+lightbox.onpointermove = (event) => {
+  if (!lbPointers.has(event.pointerId)) return;
+  lbPointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
+  const pts = [...lbPointers.values()];
+  const cx = pts.reduce((s, p) => s + p.x, 0) / pts.length;
+  const cy = pts.reduce((s, p) => s + p.y, 0) / pts.length;
+  if (pts.length === 2 && lbStart.dist) {
+    const dist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
+    lbScale = Math.min(6, Math.max(1, lbStart.scale * (dist / lbStart.dist)));
+  }
+  if (lbScale > 1.02 || pts.length === 2) {
+    lbX = lbStart.x + (cx - lbStart.cx);
+    lbY = lbStart.y + (cy - lbStart.cy);
+  }
+  if (Math.abs(cx - lbStart.cx) + Math.abs(cy - lbStart.cy) > 6) lbMoved = true;
+  lbApply();
+};
+const lbRelease = (event) => {
+  lbPointers.delete(event.pointerId);
+  if (lbPointers.size) {
+    lbSnapshot();
+    return;
+  }
+  if (!lbMoved) {
+    if (lbScale > 1.02) {
+      lbScale = 1;
+      lbX = lbY = 0;
+      lbApply();
+    } else closeLightbox();
+  } else if (lbScale <= 1.02) {
+    lbScale = 1;
+    lbX = lbY = 0;
+    lbApply();
+  }
+};
+lightbox.onpointerup = lbRelease;
+lightbox.onpointercancel = lbRelease;
+
 window.addEventListener("popstate", () => {
   if (scanning) cancelScan();
+  else if (!lightbox.hidden) lightbox.hidden = true;
   else if (tile !== null) goHome();
 });
 $("back").onclick = () => history.back();
@@ -512,22 +693,54 @@ $("close-tile").onclick = async () => {
   }
 };
 
-function say(interrupt) {
+let sentTimer = null;
+function sayStatus(text) {
+  clearTimeout(sentTimer);
+  $("say-status").textContent = text;
+  if (text === "Sent") sentTimer = setTimeout(() => ($("say-status").textContent = ""), 1200);
+}
+
+async function say(interrupt) {
   const text = $("say-text").value.replace(/[\r\n]+/g, " ");
   $("say-text").value = "";
+  updateSendButton();
   const h = harnessById(tile);
   // Esc stops the turn (opencode wants it twice), as urgent mail does; only
   // while working, since Esc would answer a waiting dialog.
   const stop = interrupt && h?.status === "working" ? (h.kind === "opencode" ? 2 : 1) : 0;
   const esc = Array.from({ length: stop }, () => [`key ${tile} escape`, 150]).flat();
-  act(...esc, ...(stop ? [300] : []), ...(text.trim() ? [`send ${tile} ${text}`] : []), `key ${tile} enter`);
+  sayStatus("Sending…");
+  await act(...esc, ...(stop ? [300] : []), ...(text.trim() ? [`send ${tile} ${text}`] : []), `key ${tile} enter`);
+  sayStatus("Sent");
 }
 
-// Holding Send offers to interrupt the agent first.
+// With no text typed, tapping Send interrupts the agent instead (no
+// trailing Enter, since that could answer a waiting dialog instead of
+// just stopping it). With text typed, tapping sends, as before.
+function interruptOnly() {
+  const h = harnessById(tile);
+  if (h?.status !== "working") return;
+  const esc = Array.from({ length: h.kind === "opencode" ? 2 : 1 }, () => [`key ${tile} escape`, 150]).flat();
+  sayStatus("Sending…");
+  act(...esc).then(() => sayStatus("Sent"));
+}
+
+function updateSendButton() {
+  const h = harnessById(tile);
+  const interrupting = !$("say-text").value.trim() && h?.status === "working";
+  $("say-go").classList.toggle("interrupt", interrupting);
+  $("say-go").setAttribute("aria-label", interrupting ? "Stop the agent" : "Send, hold to interrupt");
+  $("say-go").querySelector(".icon").textContent = String.fromCodePoint(interrupting ? 0xe047 : 0xe163);
+}
+$("say-text").oninput = updateSendButton;
+
+// Holding Send offers to interrupt the agent first; only meaningful with
+// text typed, since with none, a tap already interrupts.
 let held = false;
 let holdTimer = null;
 $("say-go").onpointerdown = () => {
   held = false;
+  if (!$("say-text").value.trim()) return;
   holdTimer = setTimeout(() => {
     held = true;
     $("send-menu").hidden = false;
@@ -549,7 +762,8 @@ $("say").onsubmit = (event) => {
     held = false;
     return;
   }
-  say(false);
+  if (!$("say-text").value.trim() && harnessById(tile)?.status === "working") interruptOnly();
+  else say(false);
 };
 
 // Updates: new builds come from the update server (see src-tauri update).
