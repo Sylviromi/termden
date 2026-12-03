@@ -57,8 +57,10 @@ android {
         }
         getByName("release") {
             signingConfig = signingConfigs.getByName("release")
+            // No R8: it breaks ML Kit (the QR scanner) and the scanner plugin,
+            // which both load classes by reflection.
             optimization {
-               enable = true
+               enable = false
             }
             proguardFiles(
                 *fileTree(".") {

@@ -2,6 +2,8 @@
 // the encrypted link (see src-tauri/src/lib.rs); replies are the control output.
 const { invoke } = window.__TAURI__.core;
 const $ = (id) => document.getElementById(id);
+// Plugin errors arrive as objects, Rust ones as strings.
+const errText = (e) => (typeof e === "string" ? e : e?.message ?? JSON.stringify(e));
 // Control errors come back as text; surface them as exceptions.
 async function call(line) {
   const reply = await invoke("call", { line });
@@ -50,21 +52,50 @@ async function pair(text) {
     $("host").textContent = paired.host;
     goHome();
   } catch (e) {
-    $("pair-error").textContent = String(e);
+    $("pair-error").textContent = errText(e);
   } finally {
     $("pair-go").disabled = $("scan").disabled = false;
   }
 }
 
 $("pair-go").onclick = () => pair($("pair-text").value);
-$("scan").onclick = async () => {
+let scanning = false;
+
+async function scan() {
+  // The scanner refuses to start until the camera permission was asked for.
+  const permission = await invoke("plugin:barcode-scanner|request_permissions");
+  if (permission?.camera !== "granted") throw "camera access was not allowed";
+  // Windowed: the camera shows behind the page, so Cancel and Back stay ours.
+  scanning = true;
+  document.documentElement.classList.add("scanning");
+  $("scanner").hidden = false;
+  history.pushState({ scan: true }, "");
   try {
-    const result = await invoke("plugin:barcode-scanner|scan", { windowed: false, formats: ["QR_CODE"] });
-    $("pair-text").value = result.content;
-    await pair(result.content);
-  } catch (e) {
-    $("pair-error").textContent = `Scanning failed: ${e}. Paste the text instead.`;
+    return (await invoke("plugin:barcode-scanner|scan", { windowed: true, formats: ["QR_CODE"] })).content;
+  } finally {
+    scanning = false;
+    document.documentElement.classList.remove("scanning");
+    $("scanner").hidden = true;
+    if (history.state?.scan) history.back();
   }
+}
+
+const cancelScan = () => invoke("plugin:barcode-scanner|cancel").catch(() => {});
+$("scan-cancel").onclick = cancelScan;
+
+$("scan").onclick = async () => {
+  $("pair-error").textContent = "";
+  let text;
+  try {
+    text = await scan();
+  } catch (e) {
+    if (errText(e) !== "cancelled") {
+      $("pair-error").textContent = `Scanning failed: ${errText(e)}. Paste the text instead.`;
+    }
+    return;
+  }
+  $("pair-text").value = text;
+  await pair(text);
 };
 
 $("unpair").onclick = async () => {
@@ -84,8 +115,8 @@ async function refreshState() {
     $("tile-error").textContent = "";
     return true;
   } catch (e) {
-    $("home-error").textContent = String(e);
-    $("tile-error").textContent = String(e);
+    $("home-error").textContent = errText(e);
+    $("tile-error").textContent = errText(e);
     return false;
   }
 }
@@ -153,7 +184,7 @@ async function add(kind, ws) {
     await refreshState();
     openTile(id);
   } catch (e) {
-    $("home-error").textContent = String(e);
+    $("home-error").textContent = errText(e);
   }
 }
 
@@ -198,7 +229,7 @@ async function pollScreen() {
     if (stick) screen.scrollTop = screen.scrollHeight;
     $("tile-error").textContent = "";
   } catch (e) {
-    if (tile === id) $("tile-error").textContent = String(e);
+    if (tile === id) $("tile-error").textContent = errText(e);
   }
 }
 
@@ -225,7 +256,8 @@ function openTile(id) {
 }
 
 window.addEventListener("popstate", () => {
-  if (tile !== null) goHome();
+  if (scanning) cancelScan();
+  else if (tile !== null) goHome();
 });
 $("back").onclick = () => history.back();
 
@@ -253,7 +285,7 @@ async function act(...lines) {
     $("history").setAttribute("aria-pressed", "false");
     setTimeout(pollScreen, 120);
   } catch (e) {
-    $("tile-error").textContent = String(e);
+    $("tile-error").textContent = errText(e);
   }
 }
 
@@ -283,6 +315,6 @@ $("say").onsubmit = (event) => {
     }
   } catch (e) {
     show("pair");
-    $("pair-error").textContent = String(e);
+    $("pair-error").textContent = errText(e);
   }
 })();

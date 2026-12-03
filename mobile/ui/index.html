@@ -12,8 +12,8 @@
     <div class="pad stack">
       <p class="lead">Control the agents on your PC from this phone.</p>
       <ol class="steps">
-        <li>On the PC, keep <code>termdenctl remote serve</code> running (a shell tile works).</li>
-        <li>Run <code>termdenctl remote pair</code> and scan the code it prints.</li>
+        <li>On the PC, run <code>termdenctl remote pair</code>.</li>
+        <li>Scan the code it shows. The PC stays reachable from then on, whenever termden runs.</li>
       </ol>
       <button id="scan" class="primary"><span class="icon">&#xf206;</span>Scan pairing code</button>
       <label class="field">Or paste the pairing text
@@ -66,6 +66,12 @@
         <button class="icon-button accent" aria-label="Send"><span class="icon">&#xe163;</span></button>
       </form>
     </footer>
+  </section>
+
+  <section id="scanner" class="scanner" hidden>
+    <p>Point the camera at the pairing code</p>
+    <div class="frame"></div>
+    <button id="scan-cancel">Cancel</button>
   </section>
 
   <script src="app.js"></script>
