@@ -5,6 +5,14 @@ publishes the section for a tag as its release notes, and the in-app update
 popup shows it: write a `## vX.Y.Z` section before tagging (CI refuses tags
 without one). Keep it to what users notice, one line each.
 
+## v0.11.0
+
+- termden now runs a background service that owns your workspaces, agents and messages, so everything keeps going with the window closed: agents still message each other and you, and the phone app still shows chats, sends messages and gets notifications. Reopen the window and it is all there. Agents were already kept alive by tmux; now the rest is too
+- The update restarts that service by itself; nothing to run by hand
+- Phone: hold Send for "Interrupt and send", which stops the agent's current turn first
+- Phone: a message you send while Claude is working shows as "Queued" until Claude reads it, like in the terminal
+- Phone: the opencode chat follows the session the tile is really using
+
 ## v0.10.1
 
 - The phone chat shows what the agent thought (tap "Thinking") and what each tool call sent and got back (tap the call), plus images: screenshots a tool returned and pictures pasted into a prompt
