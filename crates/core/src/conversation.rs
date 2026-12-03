@@ -62,13 +62,16 @@ pub fn conversation(id: HarnessId, kind: HarnessKind, limit: usize) -> Vec<Turn>
 fn tail(path: &std::path::Path) -> Option<String> {
     let mut file = File::open(path).ok()?;
     let len = file.metadata().ok()?.len();
-    file.seek(SeekFrom::Start(len.saturating_sub(TAIL_BYTES))).ok()?;
+    file.seek(SeekFrom::Start(len.saturating_sub(TAIL_BYTES)))
+        .ok()?;
     let mut bytes = Vec::new();
     file.read_to_end(&mut bytes).ok()?;
     let text = String::from_utf8_lossy(&bytes).into_owned();
     // A cut-off first line would not parse anyway; drop it.
     Some(match len > TAIL_BYTES {
-        true => text.split_once('\n').map_or(String::new(), |(_, rest)| rest.to_string()),
+        true => text
+            .split_once('\n')
+            .map_or(String::new(), |(_, rest)| rest.to_string()),
         false => text,
     })
 }
@@ -84,7 +87,16 @@ fn clip(text: &str, max: usize) -> String {
 /// when there is one (a heredoc command says little on a phone), else its
 /// path, command or pattern.
 fn tool_summary(input: &Value) -> String {
-    const KEYS: [&str; 8] = ["description", "file_path", "path", "command", "pattern", "url", "query", "prompt"];
+    const KEYS: [&str; 8] = [
+        "description",
+        "file_path",
+        "path",
+        "command",
+        "pattern",
+        "url",
+        "query",
+        "prompt",
+    ];
     let text = KEYS
         .iter()
         .find_map(|key| input.get(key).and_then(Value::as_str))
@@ -101,11 +113,21 @@ fn push_text(turns: &mut Vec<Turn>, role: Role, text: &str) {
     if text.is_empty() {
         return;
     }
-    turns.push(Turn { role, text: clip(text, MAX_TEXT), tool: None, error: false });
+    turns.push(Turn {
+        role,
+        text: clip(text, MAX_TEXT),
+        tool: None,
+        error: false,
+    });
 }
 
 fn push_tool(turns: &mut Vec<Turn>, name: &str, input: &Value, error: bool) {
-    turns.push(Turn { role: Role::Tool, text: tool_summary(input), tool: Some(name.to_string()), error });
+    turns.push(Turn {
+        role: Role::Tool,
+        text: tool_summary(input),
+        tool: Some(name.to_string()),
+        error,
+    });
 }
 
 /// Claude Code writes one content block per line: prompts as plain strings,
@@ -115,7 +137,9 @@ fn push_tool(turns: &mut Vec<Turn>, name: &str, input: &Value, error: bool) {
 fn claude_turns(jsonl: &str) -> Vec<Turn> {
     let mut turns = Vec::new();
     for line in jsonl.lines() {
-        let Ok(entry) = serde_json::from_str::<Value>(line) else { continue };
+        let Ok(entry) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
         if entry["isSidechain"] == true || entry["isMeta"] == true {
             continue;
         }
@@ -135,7 +159,9 @@ fn claude_turns(jsonl: &str) -> Vec<Turn> {
                         }
                         // A failed call marks the tool turn it answers.
                         Some("tool_result") if block["is_error"] == true => {
-                            if let Some(turn) = turns.iter_mut().rev().find(|t| t.role == Role::Tool) {
+                            if let Some(turn) =
+                                turns.iter_mut().rev().find(|t| t.role == Role::Tool)
+                            {
                                 turn.error = true;
                             }
                         }
@@ -146,10 +172,17 @@ fn claude_turns(jsonl: &str) -> Vec<Turn> {
             (Some("assistant"), Value::Array(blocks)) => {
                 for block in blocks {
                     match block["type"].as_str() {
-                        Some("text") => push_text(&mut turns, Role::Assistant, block["text"].as_str().unwrap_or("")),
-                        Some("tool_use") => {
-                            push_tool(&mut turns, block["name"].as_str().unwrap_or("tool"), &block["input"], false)
-                        }
+                        Some("text") => push_text(
+                            &mut turns,
+                            Role::Assistant,
+                            block["text"].as_str().unwrap_or(""),
+                        ),
+                        Some("tool_use") => push_tool(
+                            &mut turns,
+                            block["name"].as_str().unwrap_or("tool"),
+                            &block["input"],
+                            false,
+                        ),
                         _ => {}
                     }
                 }
@@ -166,9 +199,13 @@ fn opencode_turns(session: &str, limit: usize) -> Vec<Turn> {
     use rusqlite::{Connection, OpenFlags};
 
     let mut turns = Vec::new();
-    let Some(db) = opencode_db() else { return turns };
+    let Some(db) = opencode_db() else {
+        return turns;
+    };
     let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-    let Ok(conn) = Connection::open_with_flags(db, flags) else { return turns };
+    let Ok(conn) = Connection::open_with_flags(db, flags) else {
+        return turns;
+    };
     let _ = conn.busy_timeout(Duration::from_millis(400));
     // Messages, not turns, are limited here: one reply holds several turns.
     let Ok(mut stmt) = conn.prepare(
@@ -178,19 +215,26 @@ fn opencode_turns(session: &str, limit: usize) -> Vec<Turn> {
     ) else {
         return turns;
     };
-    let Ok(rows) = stmt.query_map((session, limit as i64), |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))
-    else {
+    let Ok(rows) = stmt.query_map((session, limit as i64), |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+    }) else {
         return turns;
     };
     for (kind, data) in rows.flatten() {
-        let Ok(data) = serde_json::from_str::<Value>(&data) else { continue };
+        let Ok(data) = serde_json::from_str::<Value>(&data) else {
+            continue;
+        };
         if kind == "user" {
             push_text(&mut turns, Role::User, data["text"].as_str().unwrap_or(""));
             continue;
         }
         for block in data["content"].as_array().into_iter().flatten() {
             match block["type"].as_str() {
-                Some("text") => push_text(&mut turns, Role::Assistant, block["text"].as_str().unwrap_or("")),
+                Some("text") => push_text(
+                    &mut turns,
+                    Role::Assistant,
+                    block["text"].as_str().unwrap_or(""),
+                ),
                 Some("tool") => push_tool(
                     &mut turns,
                     block["name"].as_str().unwrap_or("tool"),
@@ -223,7 +267,10 @@ mod tests {
         ]
         .join("\n");
         let turns = claude_turns(&jsonl);
-        let summary: Vec<_> = turns.iter().map(|t| (t.role.clone(), t.text.as_str(), t.tool.as_deref(), t.error)).collect();
+        let summary: Vec<_> = turns
+            .iter()
+            .map(|t| (t.role.clone(), t.text.as_str(), t.tool.as_deref(), t.error))
+            .collect();
         assert_eq!(
             summary,
             [
