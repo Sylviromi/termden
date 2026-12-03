@@ -12,6 +12,7 @@ use termden_core::state::control_socket;
 
 mod mcp;
 mod memory;
+mod remote;
 
 const USAGE: &str = "\
 usage: termdenctl <command>
@@ -36,6 +37,9 @@ Harnesses are named by id or name; `self` is the harness this runs in.
   statusline <file>           Claude status line: saves its input (plan limits,
                               context) for the stats pane, then runs the user's
                               own statusLine command if any (pre-configured)
+  remote pair|serve|devices|revoke <name>
+                              drive termden from a paired phone through the
+                              tether relay (end-to-end encrypted)
   log <text>                  post to the activity feed (as `self` if set)
   settings [close] | theme | reload
   screenshot [out.png] [--live]
@@ -74,6 +78,7 @@ fn main() -> ExitCode {
         Some("session-hook") => session_hook(args.get(1)),
         Some("statusline") => statusline(args.get(1)),
         Some("mail") => mail(&args[1..], me.as_deref()),
+        Some("remote") => remote::run(&args[1..]),
         Some(_) => request(&args.join(" ")).map(|reply| println!("{reply}")),
     };
     match result {
