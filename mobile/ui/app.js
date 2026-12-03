@@ -50,6 +50,10 @@ const THEME_INFO = {
   everforest: { name: "Everforest", swatch: ["#343f44", "#7fbbb3", "#a7c080", "#e67e80"] },
   nord: { name: "Nord", swatch: ["#3b4252", "#81a1c1", "#a3be8c", "#bf616a"] },
   latte: { name: "Latte", swatch: ["#eff1f5", "#1e66f5", "#40a02b", "#d20f39"] },
+  graphite: { name: "Graphite", swatch: ["#1c1e22", "#a5c6de", "#b9d5b1", "#f19f9f"] },
+  dracula: { name: "Dracula", swatch: ["#282a36", "#d6acff", "#69ff94", "#ff6e6e"] },
+  "gruvbox-dark": { name: "Gruvbox Dark", swatch: ["#282828", "#83a598", "#b8bb26", "#fb4934"] },
+  "tokyo-night-storm": { name: "Tokyo Night Storm", swatch: ["#24283b", "#7aa2f7", "#9ece6a", "#f7768e"] },
 };
 const THEMES = Object.keys(THEME_INFO);
 function applyTheme(id) {
@@ -345,6 +349,12 @@ const images = new Map(); // image key -> data URL, fetched once
 const opened = new Set(); // keys of the thinking and tool turns the user opened
 let chatAtEnd = true; // images load late: keep the end in view if it was
 $("chat").onscroll = () => (chatAtEnd = nearBottom($("chat")));
+// Tapping a message or a "Show more" button would otherwise blur the input
+// and dismiss the keyboard; mousedown is where that default blur happens,
+// and suppressing it there still lets the click (and details toggles) fire.
+$("chat").addEventListener("mousedown", (event) => {
+  if (document.activeElement === $("say-text")) event.preventDefault();
+});
 
 function renderTileHead() {
   const h = harnessById(tile);
@@ -425,7 +435,7 @@ function turnNode(turn, id) {
   }
   const node = el("div", { className: `msg ${turn.role}` });
   if (turn.role === "user") node.textContent = turn.text;
-  else node.append(markdown(turn.text));
+  else node.append(el("div", { className: "msg-body" }, markdown(turn.text)));
   node.append(...shots);
   if (turn.queued) {
     node.classList.add("queued");
@@ -502,17 +512,23 @@ function renderChat() {
     ...(pendingMsg ? [pendingNode(pendingMsg)] : []),
     ...(h?.status === "working" ? [el("div", { className: "busy", textContent: "Working" })] : []),
   );
-  // A very long answer is capped with a "Show more" fade; tapping it
-  // removes the cap. Measured before the cap applies (280 matches the
-  // .msg.assistant.clamped max-height in style.css), since a clamped
-  // element's own clientHeight would otherwise never look overflowed.
+  // A very long answer shows its first 4 lines (.msg-body's own CSS line
+  // clamp); scrollHeight still reports the full, unclamped height, so
+  // comparing it to clientHeight finds the ones that are actually cut off.
+  // "Show more" sits below the text, in flow, never over it; expanding
+  // keeps that spot in place on screen (the new lines appear above it) by
+  // scrolling down by exactly the height the message gained.
   for (const msg of chat.querySelectorAll(".msg.assistant:not(.expanded)")) {
-    if (msg.scrollHeight > 280) {
-      msg.classList.add("clamped");
-      msg.onclick = () => {
-        msg.classList.remove("clamped");
+    const body = msg.querySelector(".msg-body");
+    if (body.scrollHeight > body.clientHeight + 2) {
+      const more = el("button", { type: "button", className: "show-more", textContent: "Show more" });
+      more.onclick = () => {
+        const before = chat.scrollHeight;
         msg.classList.add("expanded");
+        more.remove();
+        chat.scrollTop += chat.scrollHeight - before;
       };
+      msg.append(more);
     }
   }
   if (stick) chat.scrollTop = chat.scrollHeight;

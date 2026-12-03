@@ -56,7 +56,7 @@ commands (<h> is a harness id or name; <ws> a workspace id or name):
   mail-read <h>              JSON: unread messages for <h>, marked read
   mail-peek <h>              same, left unread; mail-ack <h> <id,id> marks them read
   mail-pull <h>              mail-peek from a harness plugin (also its liveness)
-  mail-status <h> busy|idle  a harness plugin's real run state
+  mail-status <h> busy|idle|needs-input  a harness plugin's real run state
   log <h|0> <text>           post a line to the activity feed
   settings [close|themes]    open (or close) the settings popup; `themes` opens the theme panel
   theme [id|list]            set a colour theme, list them, or cycle to the next
@@ -415,7 +415,12 @@ impl Engine {
             "mail-status" => match self.find_harness(arg) {
                 Some(id) => {
                     self.mail_plugin.insert(id, std::time::Instant::now());
-                    self.plugin_busy.insert(id, rest().trim() == "busy");
+                    let run = match rest().trim() {
+                        "busy" => crate::engine::PluginRun::Busy,
+                        "needs-input" => crate::engine::PluginRun::NeedsInput,
+                        _ => crate::engine::PluginRun::Idle,
+                    };
+                    self.plugin_run.insert(id, run);
                     "ok".into()
                 }
                 None => NO_HARNESS.into(),

@@ -35,6 +35,26 @@ html[data-theme="latte"] {
   --red: #d20f39; --green: #40a02b; --yellow: #df8e1d; --blue: #1e66f5; --mauve: #8839ef;
   color-scheme: light;
 }
+html[data-theme="graphite"] {
+  --crust: #18191d; --mantle: #1a1c1f; --base: #1c1e22; --surface0: #333438; --surface1: #45464a;
+  --overlay: #777a7f; --subtext: #aaaeb3; --text: #d2d6dc;
+  --red: #f19f9f; --green: #b9d5b1; --yellow: #cfba97; --blue: #a5c6de; --mauve: #ccbedd;
+}
+html[data-theme="dracula"] {
+  --crust: #22232d; --mantle: #252732; --base: #282a36; --surface0: #3e3f4a; --surface1: #4f505a;
+  --overlay: #909194; --subtext: #cacbc9; --text: #f8f8f2;
+  --red: #ff6e6e; --green: #69ff94; --yellow: #ffffa5; --blue: #d6acff; --mauve: #ff92df;
+}
+html[data-theme="gruvbox-dark"] {
+  --crust: #222222; --mantle: #252525; --base: #282828; --surface0: #3e3e3e; --surface1: #4f4f4f;
+  --overlay: #8a826d; --subtext: #c0b494; --text: #ebdbb2;
+  --red: #fb4934; --green: #b8bb26; --yellow: #fabd2f; --blue: #83a598; --mauve: #d3869b;
+}
+html[data-theme="tokyo-night-storm"] {
+  --crust: #1e2232; --mantle: #212536; --base: #24283b; --surface0: #3a3e4f; --surface1: #4b4f5e;
+  --overlay: #727998; --subtext: #9ea6cc; --text: #c0caf5;
+  --red: #f7768e; --green: #9ece6a; --yellow: #e0af68; --blue: #7aa2f7; --mauve: #bb9af7;
+}
 
 @font-face { font-family: "Noto Sans"; src: url(sans.ttf); font-weight: 400; }
 @font-face { font-family: "Noto Sans"; src: url(sans-medium.ttf); font-weight: 600; }
@@ -188,10 +208,10 @@ html.scanning .screen { display: none !important; }
 /* Theme picker: a popup so each option is seen (a swatch) before picking it,
    not cycled blind. */
 .theme-picker { position: fixed; inset: 0; z-index: 15; background: rgba(0, 0, 0, 0.6); display: flex; align-items: center; justify-content: center; padding: 24px; }
-.theme-picker-card { background: var(--mantle); border: 1px solid var(--surface0); border-radius: var(--radius); padding: 14px; width: 100%; max-width: 320px; display: flex; flex-direction: column; gap: 10px; }
+.theme-picker-card { background: var(--mantle); border: 1px solid var(--surface0); border-radius: var(--radius); padding: 14px; width: 100%; max-width: 320px; max-height: 80vh; display: flex; flex-direction: column; gap: 10px; }
 .theme-picker-head { display: flex; align-items: center; gap: 8px; }
 .theme-picker-head h2 { flex: 1; margin: 0; font-size: 16px; }
-.theme-options { display: flex; flex-direction: column; gap: 8px; }
+.theme-options { display: flex; flex-direction: column; gap: 8px; overflow-y: auto; }
 .theme-option { justify-content: flex-start; gap: 12px; width: 100%; background: var(--base); }
 .theme-option.selected { outline: 2px solid var(--blue); outline-offset: -2px; }
 .theme-swatch { display: flex; width: 56px; height: 28px; flex: none; border-radius: 8px; overflow: hidden; }
@@ -217,14 +237,9 @@ html.scanning .screen { display: none !important; }
 .msg { max-width: 92%; padding: 10px 13px; border-radius: 16px; overflow-wrap: anywhere; }
 .msg.user { align-self: flex-end; background: var(--surface0); border-bottom-right-radius: 6px; white-space: pre-wrap; }
 .msg.assistant { align-self: stretch; max-width: none; background: var(--base); border-bottom-left-radius: 6px; }
-.msg.assistant.clamped { max-height: 280px; overflow: hidden; position: relative; cursor: pointer; padding-bottom: 34px; }
-.msg.assistant.clamped::after {
-  content: "Show more"; position: absolute; left: 0; right: 0; bottom: 0; height: 44px;
-  display: flex; align-items: flex-end; justify-content: center; padding-bottom: 8px;
-  font-size: 12px; font-weight: 600; color: var(--blue);
-  background: linear-gradient(to bottom, transparent, var(--base) 60%);
-}
-.msg.assistant.expanded { max-height: none; }
+.msg-body { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 4; overflow: hidden; }
+.msg.expanded .msg-body { display: block; -webkit-line-clamp: unset; overflow: visible; }
+.show-more { all: unset; display: block; margin-top: 8px; font-size: 12px; font-weight: 600; color: var(--blue); cursor: pointer; }
 .msg p { margin: 0 0 8px; }
 .msg p:last-child, .msg ul:last-child, .msg pre:last-child { margin-bottom: 0; }
 .msg .md-h { font-weight: 600; }

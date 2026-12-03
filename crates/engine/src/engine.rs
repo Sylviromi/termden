@@ -24,6 +24,17 @@ pub enum Mode {
     Demo,
 }
 
+/// A harness plugin's self-reported run state (`mail-status`), replacing the
+/// output-activity guess for the tiles that have one. `NeedsInput` covers
+/// opencode's permission prompts: execution is still "running" underneath,
+/// but the session is actually blocked on the user, same as a bell.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum PluginRun {
+    Busy,
+    Idle,
+    NeedsInput,
+}
+
 /// Grid a new session starts with, until a window attaches and sizes it.
 const NEW_SIZE: (u16, u16) = (120, 36);
 /// Cell size handed to the PTY; nothing draws it, so any sane value works.
@@ -51,7 +62,7 @@ pub struct Engine {
     pub urgent_since: HashMap<HarnessId, Instant>,
     /// Last `mail-pull` of a harness's plugin, and the run state it reported.
     pub mail_plugin: HashMap<HarnessId, Instant>,
-    pub plugin_busy: HashMap<HarnessId, bool>,
+    pub plugin_run: HashMap<HarnessId, PluginRun>,
     /// Last time each workspace was active or had terminal traffic; idle
     /// agent-less ones unload (`unload_idle`).
     pub busy_at: HashMap<WorkspaceId, Instant>,
@@ -136,7 +147,7 @@ impl Engine {
             mail_notified: HashMap::new(),
             urgent_since: HashMap::new(),
             mail_plugin: HashMap::new(),
-            plugin_busy: HashMap::new(),
+            plugin_run: HashMap::new(),
             busy_at: HashMap::new(),
             sessions: HashMap::new(),
             events: channel(),
@@ -337,18 +348,17 @@ impl Engine {
                 .last_output
                 .saturating_duration_since(session.last_input)
                 > Duration::from_millis(300);
-            let plugin_busy = self
+            let plugin_run = self
                 .mail_plugin
                 .get(id)
                 .filter(|seen| seen.elapsed() < crate::mail::PLUGIN_ALIVE)
-                .and_then(|_| self.plugin_busy.get(id));
-            let status = if session.attention {
+                .and_then(|_| self.plugin_run.get(id));
+            let status = if session.attention || plugin_run == Some(&PluginRun::NeedsInput) {
                 HarnessStatus::NeedsInput
-            } else if let Some(busy) = plugin_busy {
-                if *busy {
-                    HarnessStatus::Working
-                } else {
-                    HarnessStatus::Idle
+            } else if let Some(run) = plugin_run {
+                match run {
+                    PluginRun::Busy => HarnessStatus::Working,
+                    PluginRun::Idle | PluginRun::NeedsInput => HarnessStatus::Idle,
                 }
             } else if session.last_output.elapsed() < Duration::from_millis(1500) && quiet_typing {
                 HarnessStatus::Working

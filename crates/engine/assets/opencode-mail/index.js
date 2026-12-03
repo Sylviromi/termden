@@ -36,6 +36,10 @@ export default {
     if (!socket || !me) return
     const children = new Set()
     const running = new Set()
+    // Permission ids currently awaiting an answer: opencode keeps the
+    // session "running" while its own TUI prompt blocks on the user, so
+    // without this, termden never sees it as anything but busy.
+    const waiting = new Set()
     const controller = new AbortController()
     let active = ""
     let reported = ""
@@ -43,7 +47,7 @@ export default {
     let pulling = false
 
     const report = () => {
-      const state = running.size ? "busy" : "idle"
+      const state = waiting.size ? "needs-input" : running.size ? "busy" : "idle"
       if (state === reported) return
       reported = state
       request(`mail-status ${me} ${state}`).catch(() => (reported = ""))
@@ -57,7 +61,14 @@ export default {
     void (async () => {
       try {
         for await (const event of ctx.event.subscribe({
-          types: ["session.created", "session.inbox.enqueued", "session.execution.started", ...TERMINAL],
+          types: [
+            "session.created",
+            "session.inbox.enqueued",
+            "session.execution.started",
+            "permission.updated",
+            "permission.replied",
+            ...TERMINAL,
+          ],
           signal: controller.signal,
         })) {
           const data = event.data || {}
@@ -65,7 +76,9 @@ export default {
           if (!id) continue
           if (event.type === "session.created" && data.parentID) children.add(id)
           if (children.has(id)) continue
-          if (event.type === "session.execution.started") running.add(id)
+          if (event.type === "permission.updated") waiting.add(data.id)
+          else if (event.type === "permission.replied") waiting.delete(data.permissionID)
+          else if (event.type === "session.execution.started") running.add(id)
           else if (TERMINAL.includes(event.type)) running.delete(id)
           if (!TERMINAL.includes(event.type)) active = id
           report()
@@ -74,7 +87,9 @@ export default {
     })()
 
     async function pull() {
-      if (!active || pulling || Date.now() < pausedUntil) return
+      // Not while a permission prompt is up: steering text in then could
+      // land in that prompt instead of the chat.
+      if (!active || pulling || waiting.size || Date.now() < pausedUntil) return
       pulling = true
       try {
         const mail = JSON.parse((await request(`mail-pull ${me}`)) || "[]")
