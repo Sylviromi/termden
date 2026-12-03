@@ -328,9 +328,12 @@ To add one: put its Ghostty theme file name, id and display name in
   `scripts/deploy.sh`) on rivy-heart:443, shared with Ivy Screen. Change the
   protocol in tether, tag it, then bump the tag here and in `mobile/`.
 - `remote::answer` serves some phone requests itself, off termden's UI thread:
-  `screen|history ... ansi` (tmux `capture-pane -e`), `conversation <h> [n]`
-  (`termden_core::conversation`: Claude transcript tail or opencode's
-  `session_message`, as JSON turns).
+  `screen|history ... ansi` (tmux `capture-pane -e`), `conversation <h> [n]
+  [etag]` (`termden_core::conversation`: Claude transcript tail or opencode's
+  `session_message`, as JSON turns with thinking, tool input/output and
+  images; with an etag the reply is `same` or `<etag>\n<json>`, so the 1.2 s
+  poll costs little) and `image <h> <key>` (images travel as keys and are
+  fetched once).
 - Alerts: the app's Rust `watch` thread polls `state` and `inbox` every 10 s
   and posts what changed (needs-input, error, working to idle, new mail to
   the user) while the page is hidden. `TermdenService` (foreground service,

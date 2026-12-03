@@ -188,6 +188,20 @@ html.scanning .screen { display: none !important; }
 .tool-name { flex: none; font-weight: 600; color: var(--mauve); }
 .tool-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: "JetBrainsMono NF", monospace; }
 .tool.failed .tool-name { color: var(--red); }
+details.tool { display: block; }
+details > summary { list-style: none; cursor: pointer; }
+details > summary::-webkit-details-marker { display: none; }
+details.tool > summary { display: flex; gap: 8px; align-items: baseline; min-width: 0; }
+details.tool[open] { margin-bottom: 0; }
+details.tool .md-code { margin: 6px 0 0; max-height: 40vh; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--text); }
+.thinking { align-self: stretch; padding: 0 4px; margin: -5px 0; font-size: 12px; color: var(--overlay); }
+.thinking > summary { font-style: italic; }
+.thinking[open] > summary { margin-bottom: 4px; }
+.thought { font-size: 13px; color: var(--subtext); padding-left: 10px; }
+.thought p { margin: 0 0 6px; }
+.tool-turn { display: flex; flex-direction: column; gap: 8px; }
+.shot { display: block; max-width: 100%; max-height: 60vh; margin-top: 8px; border-radius: 8px; background: var(--crust); }
+.msg .shot:first-child { margin-top: 0; }
 .busy { align-self: flex-start; color: var(--blue); font-size: 13px; padding: 2px 4px; }
 .busy::after { content: ""; animation: dots 1.2s steps(4, end) infinite; }
 @keyframes dots { 0% { content: ""; } 25% { content: "."; } 50% { content: ".."; } 75% { content: "..."; } }

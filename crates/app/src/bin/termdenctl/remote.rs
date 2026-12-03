@@ -46,6 +46,7 @@ const ALLOWED: &[&str] = &[
     "inbox",
     // Served by `answer` itself:
     "conversation",
+    "image",
 ];
 const MAX_FRAME: usize = 1 << 20;
 const TOKEN_LIFETIME: u64 = 10 * 60;
@@ -424,7 +425,10 @@ fn answer(line: &str) -> Vec<u8> {
     let local = match words.as_slice() {
         ["screen", h, "ansi"] => Some(capture(h, None)),
         ["history", h, lines, "ansi"] => Some(capture(h, Some(lines))),
-        ["conversation", h, rest @ ..] => Some(conversation(h, rest.first().copied())),
+        ["conversation", h] => Some(conversation(h, None, None)),
+        ["conversation", h, n] => Some(conversation(h, Some(n), None)),
+        ["conversation", h, n, etag] => Some(conversation(h, Some(n), Some(etag))),
+        ["image", h, key] => Some(image(h, key)),
         _ => None,
     };
     local
@@ -459,8 +463,46 @@ fn capture(harness: &str, lines: Option<&str>) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&out.stdout).trim_end().to_string())
 }
 
-/// The agent's conversation as JSON turns (see `termden_core::conversation`).
-fn conversation(harness: &str, limit: Option<&str>) -> Result<String, String> {
+/// The agent's conversation as JSON turns (see `termden_core::conversation`),
+/// images replaced by keys for `image`, so each crosses the link once. Given
+/// the `etag` of the phone's copy (`-` for none), the reply is `same` or the
+/// new etag, a newline and the JSON.
+fn conversation(harness: &str, limit: Option<&str>, etag: Option<&str>) -> Result<String, String> {
+    let mut turns = turns(harness, limit)?;
+    for turn in &mut turns {
+        for url in &mut turn.images {
+            *url = hash(url);
+        }
+    }
+    let json = serde_json::to_string(&turns).map_err(|e| e.to_string())?;
+    Ok(match etag {
+        None => json,
+        Some(old) if old == hash(&json) => "same".into(),
+        Some(_) => format!("{}\n{json}", hash(&json)),
+    })
+}
+
+/// An image of the conversation, as a data URL, by its key.
+fn image(harness: &str, key: &str) -> Result<String, String> {
+    turns(harness, Some("400"))?
+        .into_iter()
+        .flat_map(|turn| turn.images)
+        .find(|url| hash(url) == key)
+        .ok_or_else(|| "image no longer in the conversation".into())
+}
+
+fn hash(text: &str) -> String {
+    use std::hash::{Hash, Hasher};
+    // DefaultHasher::new() has fixed keys, so keys survive a `remote` restart.
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    text.hash(&mut hasher);
+    format!("{:016x}", hasher.finish())
+}
+
+fn turns(
+    harness: &str,
+    limit: Option<&str>,
+) -> Result<Vec<termden_core::conversation::Turn>, String> {
     let id: u32 = harness.parse().map_err(|_| "harness id expected")?;
     let state: serde_json::Value =
         serde_json::from_str(&crate::request("state")?).map_err(|e| e.to_string())?;
@@ -473,9 +515,11 @@ fn conversation(harness: &str, limit: Option<&str>) -> Result<String, String> {
         .and_then(|h| serde_json::from_value(h["kind"].clone()).ok())
         .ok_or("unknown harness")?;
     let limit = limit.and_then(|n| n.parse().ok()).unwrap_or(80);
-    let turns =
-        termden_core::conversation::conversation(termden_core::HarnessId::new(id), kind, limit);
-    serde_json::to_string(&turns).map_err(|e| e.to_string())
+    Ok(termden_core::conversation::conversation(
+        termden_core::HarnessId::new(id),
+        kind,
+        limit,
+    ))
 }
 
 /// One control line from `ALLOWED`; a newline would smuggle a second command.

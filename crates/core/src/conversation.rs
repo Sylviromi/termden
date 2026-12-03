@@ -17,12 +17,18 @@ use crate::{HarnessId, HarnessKind};
 const TAIL_BYTES: u64 = 2 << 20;
 const MAX_TEXT: usize = 8000;
 const MAX_TOOL: usize = 240;
+/// A tool call's input and output, each, as shown when the call is opened.
+const MAX_DETAIL: usize = 2000;
+/// Larger images are left out (a phone reply should stay a few MiB).
+const MAX_IMAGE: usize = 4 << 20;
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Role {
     User,
     Assistant,
+    /// The model's reasoning, when the transcript keeps it.
+    Thinking,
     Tool,
 }
 
@@ -36,6 +42,12 @@ pub struct Turn {
     /// Tool turns: the call failed.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub error: bool,
+    /// Tool turns: the call's input and output.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    /// Images (data URLs): pasted into a prompt or returned by a tool.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<String>,
 }
 
 /// The last `limit` turns of the harness's current session (empty for shells
@@ -118,6 +130,8 @@ fn push_text(turns: &mut Vec<Turn>, role: Role, text: &str) {
         text: clip(text, MAX_TEXT),
         tool: None,
         error: false,
+        detail: None,
+        images: Vec::new(),
     });
 }
 
@@ -127,15 +141,74 @@ fn push_tool(turns: &mut Vec<Turn>, name: &str, input: &Value, error: bool) {
         text: tool_summary(input),
         tool: Some(name.to_string()),
         error,
+        detail: Some(clip(&tool_input(input), MAX_DETAIL)),
+        images: Vec::new(),
     });
 }
 
+/// A pasted image becomes a user turn of its own.
+fn push_image(turns: &mut Vec<Turn>, url: Option<String>) {
+    if let Some(url) = url {
+        turns.push(Turn {
+            role: Role::User,
+            text: String::new(),
+            tool: None,
+            error: false,
+            detail: None,
+            images: vec![url],
+        });
+    }
+}
+
+/// A tool's input as `key: value` lines, multi-line strings kept as written.
+fn tool_input(input: &Value) -> String {
+    match input {
+        Value::Object(map) => map
+            .iter()
+            .map(|(key, value)| match value {
+                Value::String(text) => format!("{key}: {text}"),
+                other => format!("{key}: {other}"),
+            })
+            .collect::<Vec<_>>()
+            .join("\n"),
+        other => other.to_string(),
+    }
+}
+
+/// Adds a tool's output and images to its turn.
+fn add_result(turn: &mut Turn, output: &str, images: Vec<String>) {
+    let output = output.trim();
+    if !output.is_empty() {
+        let detail = turn.detail.get_or_insert_default();
+        if !detail.is_empty() {
+            detail.push_str("\n\n");
+        }
+        detail.push_str(&clip(output, MAX_DETAIL));
+    }
+    turn.images.extend(images);
+}
+
+fn data_url(mime: &str, base64: &str) -> Option<String> {
+    (mime.starts_with("image/") && base64.len() <= MAX_IMAGE)
+        .then(|| format!("data:{mime};base64,{base64}"))
+}
+
+/// Claude's `{"type": "image", "source": {"type": "base64", ...}}` block.
+fn claude_image(block: &Value) -> Option<String> {
+    let source = &block["source"];
+    (block["type"] == "image" && source["type"] == "base64").then_some(())?;
+    data_url(source["media_type"].as_str()?, source["data"].as_str()?)
+}
+
 /// Claude Code writes one content block per line: prompts as plain strings,
-/// replies and tool calls as assistant blocks, tool results as user blocks.
+/// replies, thinking and tool calls as assistant blocks, tool results (text
+/// and images) as user blocks. Redacted thinking is empty and left out.
 /// Subagent lines (`isSidechain`) and injected text (`isMeta`, `<...>`
 /// command wrappers) are left out.
 fn claude_turns(jsonl: &str) -> Vec<Turn> {
     let mut turns = Vec::new();
+    // tool_use id -> its turn, for the result that answers it.
+    let mut calls = std::collections::HashMap::<String, usize>::new();
     for line in jsonl.lines() {
         let Ok(entry) = serde_json::from_str::<Value>(line) else {
             continue;
@@ -157,13 +230,27 @@ fn claude_turns(jsonl: &str) -> Vec<Turn> {
                                 push_text(&mut turns, Role::User, text);
                             }
                         }
-                        // A failed call marks the tool turn it answers.
-                        Some("tool_result") if block["is_error"] == true => {
-                            if let Some(turn) =
-                                turns.iter_mut().rev().find(|t| t.role == Role::Tool)
-                            {
-                                turn.error = true;
-                            }
+                        Some("image") => push_image(&mut turns, claude_image(block)),
+                        Some("tool_result") => {
+                            let Some(&at) =
+                                block["tool_use_id"].as_str().and_then(|id| calls.get(id))
+                            else {
+                                continue;
+                            };
+                            let (output, images) = match &block["content"] {
+                                Value::String(text) => (text.clone(), Vec::new()),
+                                Value::Array(parts) => (
+                                    parts
+                                        .iter()
+                                        .filter_map(|p| p["text"].as_str())
+                                        .collect::<Vec<_>>()
+                                        .join("\n"),
+                                    parts.iter().filter_map(claude_image).collect(),
+                                ),
+                                _ => Default::default(),
+                            };
+                            turns[at].error |= block["is_error"] == true;
+                            add_result(&mut turns[at], &output, images);
                         }
                         _ => {}
                     }
@@ -177,12 +264,22 @@ fn claude_turns(jsonl: &str) -> Vec<Turn> {
                             Role::Assistant,
                             block["text"].as_str().unwrap_or(""),
                         ),
-                        Some("tool_use") => push_tool(
+                        Some("thinking") => push_text(
                             &mut turns,
-                            block["name"].as_str().unwrap_or("tool"),
-                            &block["input"],
-                            false,
+                            Role::Thinking,
+                            block["thinking"].as_str().unwrap_or(""),
                         ),
+                        Some("tool_use") => {
+                            if let Some(id) = block["id"].as_str() {
+                                calls.insert(id.to_string(), turns.len());
+                            }
+                            push_tool(
+                                &mut turns,
+                                block["name"].as_str().unwrap_or("tool"),
+                                &block["input"],
+                                false,
+                            )
+                        }
                         _ => {}
                     }
                 }
@@ -194,7 +291,7 @@ fn claude_turns(jsonl: &str) -> Vec<Turn> {
 }
 
 /// opencode keeps each message's content in `session_message.data`: user
-/// text, and assistant `text`, `reasoning` and `tool` blocks.
+/// text and files, and assistant `text`, `reasoning` and `tool` blocks.
 fn opencode_turns(session: &str, limit: usize) -> Vec<Turn> {
     use rusqlite::{Connection, OpenFlags};
 
@@ -226,6 +323,17 @@ fn opencode_turns(session: &str, limit: usize) -> Vec<Turn> {
         };
         if kind == "user" {
             push_text(&mut turns, Role::User, data["text"].as_str().unwrap_or(""));
+            for file in data["files"].as_array().into_iter().flatten() {
+                let inline = file["source"]["type"] == "inline";
+                push_image(
+                    &mut turns,
+                    file["mime"]
+                        .as_str()
+                        .zip(file["data"].as_str())
+                        .filter(|_| inline)
+                        .and_then(|(mime, data)| data_url(mime, data)),
+                );
+            }
             continue;
         }
         for block in data["content"].as_array().into_iter().flatten() {
@@ -235,12 +343,36 @@ fn opencode_turns(session: &str, limit: usize) -> Vec<Turn> {
                     Role::Assistant,
                     block["text"].as_str().unwrap_or(""),
                 ),
-                Some("tool") => push_tool(
+                Some("reasoning") => push_text(
                     &mut turns,
-                    block["name"].as_str().unwrap_or("tool"),
-                    &block["state"]["input"],
-                    block["state"]["status"] == "error",
+                    Role::Thinking,
+                    block["text"].as_str().unwrap_or(""),
                 ),
+                Some("tool") => {
+                    let state = &block["state"];
+                    push_tool(
+                        &mut turns,
+                        block["name"].as_str().unwrap_or("tool"),
+                        &state["input"],
+                        state["status"] == "error",
+                    );
+                    let parts = state["content"].as_array().into_iter().flatten();
+                    let output = parts
+                        .clone()
+                        .filter_map(|p| p["text"].as_str())
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    // Images come back as `file` parts holding a data URL.
+                    let images = parts
+                        .filter(|p| p["type"] == "file")
+                        .filter_map(|p| p["uri"].as_str())
+                        .filter(|uri| uri.starts_with("data:image/") && uri.len() <= MAX_IMAGE)
+                        .map(str::to_string)
+                        .collect();
+                    if let Some(turn) = turns.last_mut() {
+                        add_result(turn, &output, images);
+                    }
+                }
                 _ => {}
             }
         }
@@ -259,9 +391,12 @@ mod tests {
             r#"{"type":"user","isMeta":true,"message":{"content":"injected context"}}"#,
             r#"{"type":"user","message":{"content":"fix the build"}}"#,
             r#"{"type":"assistant","message":{"content":[{"type":"thinking","thinking":"hm"}]}}"#,
+            r#"{"type":"assistant","message":{"content":[{"type":"thinking","thinking":""}]}}"#,
             r#"{"type":"assistant","message":{"content":[{"type":"text","text":"Looking."}]}}"#,
-            r#"{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Bash","input":{"command":"cargo build\nmore","description":"Build"}}]}}"#,
-            r#"{"type":"user","message":{"content":[{"type":"tool_result","is_error":true,"content":"boom"}]}}"#,
+            r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"a","name":"Bash","input":{"command":"cargo build\nmore","description":"Build"}}]}}"#,
+            r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"b","name":"Read","input":{"file_path":"x.png"}}]}}"#,
+            r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"b","content":[{"type":"image","source":{"type":"base64","media_type":"image/png","data":"iVBO"}}]}]}}"#,
+            r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"a","is_error":true,"content":"boom"}]}}"#,
             r#"{"type":"assistant","isSidechain":true,"message":{"content":[{"type":"text","text":"subagent"}]}}"#,
             r#"not json"#,
         ]
@@ -275,10 +410,17 @@ mod tests {
             summary,
             [
                 (Role::User, "fix the build", None, false),
+                (Role::Thinking, "hm", None, false),
                 (Role::Assistant, "Looking.", None, false),
                 (Role::Tool, "Build", Some("Bash"), true),
+                (Role::Tool, "x.png", Some("Read"), false),
             ]
         );
+        assert_eq!(
+            turns[3].detail.as_deref(),
+            Some("command: cargo build\nmore\ndescription: Build\n\nboom")
+        );
+        assert_eq!(turns[4].images, ["data:image/png;base64,iVBO"]);
     }
 
     #[test]

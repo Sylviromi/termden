@@ -215,6 +215,12 @@ $("refresh").onclick = goHome;
 const CHAT_EVERY = 1200;
 let mode = "term"; // "chat" | "term"
 let lastChat = "";
+let chatEtag = "-"; // the PC's tag for the turns shown, so unchanged ones are not resent
+let chatTurns = [];
+const images = new Map(); // image key -> data URL, fetched once
+const opened = new Set(); // keys of the thinking and tool turns the user opened
+let chatAtEnd = true; // images load late: keep the end in view if it was
+$("chat").onscroll = () => (chatAtEnd = nearBottom($("chat")));
 
 function renderTileHead() {
   const h = harnessById(tile);
@@ -235,6 +241,7 @@ function setMode(next) {
   $("tab-term").setAttribute("aria-selected", String(mode === "term"));
   if (mode !== "chat") $("ask").hidden = true;
   lastChat = "";
+  chatEtag = "-";
   poll();
 }
 $("tab-chat").onclick = () => setMode("chat");
@@ -250,35 +257,74 @@ async function pollScreen() {
   if (stick) screen.scrollTop = screen.scrollHeight;
 }
 
-function turnNode(turn) {
+// An image by key: shown from the cache, or fetched from the PC once.
+function imageNode(id, key) {
+  const img = el("img", { className: "shot", alt: "Image" });
+  img.onload = () => chatAtEnd && ($("chat").scrollTop = $("chat").scrollHeight);
+  img.dataset.key = key;
+  if (images.has(key)) img.src = images.get(key);
+  else if (!images.has(`${key}?`)) {
+    images.set(`${key}?`, true);
+    call(`image ${id} ${key}`)
+      .then((url) => {
+        images.set(key, url);
+        for (const node of document.querySelectorAll(`img[data-key="${key}"]`)) node.src = url;
+      })
+      .catch(() => images.delete(`${key}?`));
+  }
+  return img;
+}
+
+// Thinking and tool calls fold open on tap; the chat is rebuilt on every
+// change, so which ones are open is remembered by content.
+function foldable(turn, className, summary, ...body) {
+  const key = `${turn.role}|${turn.tool ?? ""}|${turn.text.slice(0, 200)}`;
+  const node = el("details", { className, open: opened.has(key) }, el("summary", {}, ...summary), ...body);
+  node.ontoggle = () => (node.open ? opened.add(key) : opened.delete(key));
+  return node;
+}
+
+function turnNode(turn, id) {
+  const shots = (turn.images ?? []).map((key) => imageNode(id, key));
   if (turn.role === "tool") {
-    return el(
-      "div",
-      { className: `tool${turn.error ? " failed" : ""}` },
+    const head = [
       el("span", { className: "tool-name", textContent: turn.tool }),
       el("span", { className: "tool-text", textContent: turn.text }),
-    );
+    ];
+    const tool = turn.detail
+      ? foldable(turn, `tool${turn.error ? " failed" : ""}`, head, el("pre", { className: "md-code", textContent: turn.detail }))
+      : el("div", { className: `tool${turn.error ? " failed" : ""}` }, ...head);
+    return shots.length ? el("div", { className: "tool-turn" }, tool, ...shots) : tool;
+  }
+  if (turn.role === "thinking") {
+    return foldable(turn, "thinking", [el("span", { textContent: "Thinking" })], el("div", { className: "thought" }, markdown(turn.text)));
   }
   const node = el("div", { className: `msg ${turn.role}` });
   if (turn.role === "user") node.textContent = turn.text;
   else node.append(markdown(turn.text));
+  node.append(...shots);
   return node;
 }
 
 async function pollChat() {
   const id = tile;
   const h = harnessById(id);
-  const json = await call(`conversation ${id}`);
+  const reply = await call(`conversation ${id} 80 ${chatEtag}`);
   if (tile !== id) return;
+  if (reply !== "same") {
+    const cut = reply.indexOf("\n");
+    chatEtag = reply.slice(0, cut);
+    chatTurns = JSON.parse(reply.slice(cut + 1));
+  }
   const chat = $("chat");
-  const key = json + h?.status;
+  const key = chatEtag + h?.status;
   if (key !== lastChat) {
     lastChat = key;
     const stick = nearBottom(chat);
-    const turns = JSON.parse(json);
+    const turns = chatTurns;
     chat.replaceChildren(
-      ...(turns.length ? turns.map(turnNode) : [el("p", { className: "empty", textContent: "No messages yet." })]),
-      h?.status === "working" ? el("div", { className: "busy", textContent: "Working" }) : null,
+      ...(turns.length ? turns.map((t) => turnNode(t, id)) : [el("p", { className: "empty", textContent: "No messages yet." })]),
+      ...(h?.status === "working" ? [el("div", { className: "busy", textContent: "Working" })] : []),
     );
     if (stick) chat.scrollTop = chat.scrollHeight;
   }
