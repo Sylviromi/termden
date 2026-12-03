@@ -271,11 +271,25 @@ fn running() -> Option<i32> {
     fs::read_to_string(lock_path()).ok()?.trim().parse().ok()
 }
 
-/// Launch `serve` detached (own session, output to `remote.log`), unless one runs.
+/// Launch `serve` detached (own session, output to `remote.log`), unless one
+/// runs. One running an older build (its binary was replaced since) is
+/// replaced, so termden's restart after an update updates it too.
 pub fn start() -> Result<(), String> {
     if let Some(pid) = running() {
-        println!("The remote server is running (pid {pid}).");
-        return Ok(());
+        let exe = fs::read_link(format!("/proc/{pid}/exe")).ok();
+        if exe.is_some() && exe == std::env::current_exe().ok() {
+            println!("The remote server is running (pid {pid}).");
+            return Ok(());
+        }
+        // SAFETY: plain kill(2) on a pid read from our own lock file.
+        unsafe { libc::kill(pid, libc::SIGTERM) };
+        for _ in 0..50 {
+            if running().is_none() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        println!("Replaced the remote server of an older build (pid {pid}).");
     }
     let _ = fs::create_dir_all(state_dir());
     let log = fs::OpenOptions::new()

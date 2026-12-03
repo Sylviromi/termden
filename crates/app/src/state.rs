@@ -195,7 +195,8 @@ impl TermdenApp {
             crate::choices::listen(cx);
             Self::watch_updates(cx);
             // Paired phones reconnect on their own: keep their server up
-            // (`remote start` is a no-op when it runs). Not for test instances.
+            // (`remote start` is a no-op when it runs, and replaces one from an
+            // older build). Not for test instances.
             let paired = termden_core::state::state_dir()
                 .join("remote.json")
                 .exists();

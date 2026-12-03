@@ -309,8 +309,8 @@ To add one: put its Ghostty theme file name, id and display name in
 - `termdenctl remote serve` is the PC end, run detached by `remote start`
   (which `pair` and the app's startup call when `remote.json` exists; not in
   test instances, which set `TERMDEN_CONTROL_SOCKET`). A flock on
-  `remote.lock` keeps one per user; after rebuilding termdenctl, `remote stop`
-  then `start` to run the new code. It dials the relay as host under
+  `remote.lock` keeps one per user; `start` replaces a server whose binary
+  was rebuilt since, so termden's restart brings it up to date. It dials the relay as host under
   the code in `state_dir()/remote.json` (0600: host keys, pinned devices,
   pairing tokens), serves each phone on a thread and dials again. Each phone
   message is one control line, checked against `remote::ALLOWED`; the reply
