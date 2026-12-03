@@ -317,6 +317,11 @@ To add one: put its Ghostty theme file name, id and display name in
   is the control output. Keep that allowlist free of layout, reload, update,
   settings and naming commands. `send`/`key` go through `Session::input`, so
   phone typing counts as human input for the mail draft guard.
+- Pairing code (QR): `TD1:<relay>/<CODE>/<base32(token, fingerprint)>`, all in
+  the QR alphanumeric set so it stays about 41x21 characters. The PC's keys
+  are not in it: `session` sends them (u32 length + JSON bundle) before every
+  handshake, and the phone checks them against the fingerprint (SHA-256,
+  first 16 bytes), later against its pinned copy.
 - Crypto, invites, the link and the relay dial come from the public `tether`
   crates (git dep by tag; source in `/mnt/Projects/tether`). The relay is
   `tether-relay` (private, `/mnt/Projects/tether-relay`, deploy with its

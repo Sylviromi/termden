@@ -1,10 +1,14 @@
-//! The phone end of `termdenctl remote`: pairs once with a PC by its invite
-//! and token, then runs control lines over an end-to-end encrypted tether
-//! link through the relay. The UI (`../ui`) only calls `pair`, `call`,
+//! The phone end of `termdenctl remote`: pairs once with a PC by the code
+//! `remote pair` shows, then runs control lines over an end-to-end encrypted
+//! tether link through the relay. The UI (`../ui`) only calls `pair`, `call`,
 //! `paired` and `forget`.
+//!
+//! The pairing code is `TD1:<relay>/<CODE>/<base32(token, fingerprint)>`. The
+//! PC sends its public keys first on every connection: on pairing they must
+//! match the fingerprint, later the copy pinned then.
 
 use std::fs;
-use std::io::ErrorKind;
+use std::io::{ErrorKind, Read};
 use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::Duration;
@@ -12,7 +16,8 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager, State};
 use tether_link::relay::{self, Role};
-use tether_link::{Endpoint, Identity, Link, LinkError, SessionInvite};
+use sha2::{Digest, Sha256};
+use tether_link::{Endpoint, Identity, Link, LinkError, PreKeyBundle};
 
 const APP: &str = "termden";
 const MAX_FRAME: usize = 16 << 20;
@@ -22,9 +27,19 @@ const REPLY_TIMEOUT: Duration = Duration::from_secs(20);
 /// Kept in the app's private data dir.
 #[derive(Serialize, Deserialize)]
 struct Pairing {
-    invite: String,
+    relay: String,
+    code: String,
+    /// The PC's public keys as it sent them when pairing (pinned).
+    bundle: String,
+    host: String,
     name: String,
     identity: (String, String),
+}
+
+/// How the PC's keys are checked when it sends them.
+enum Expect<'a> {
+    Fingerprint(&'a [u8]),
+    Pinned(&'a str),
 }
 
 #[derive(Default)]
@@ -68,47 +83,96 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-fn connect(invite: &SessionInvite, identity: &Identity, name: &str, token: &str) -> R<Link> {
+/// Dial the PC, check the keys it sends first, then run the handshake.
+/// Returns the link and the keys as received.
+fn connect(relay_addr: &str, code: &str, expect: Expect, identity: &Identity, name: &str, token: &str) -> R<(Link, String)> {
     let local = Endpoint { app: APP, name, max_frame: MAX_FRAME };
-    let stream = relay::dial(&invite.host_addr, Role::Join, &invite.code).map_err(|e| match e.kind() {
-        ErrorKind::ConnectionRefused => "PC offline: run `termdenctl remote serve` on it".to_string(),
+    let mut stream = relay::dial(relay_addr, Role::Join, code).map_err(|e| match e.kind() {
+        ErrorKind::ConnectionRefused => "PC offline: termden is not running there".to_string(),
         _ => format!("cannot reach the relay: {e}"),
     })?;
-    let link = tether_link::join(stream, &invite.bundle, identity, local, token.as_bytes()).map_err(|e| match e {
+    stream.set_read_timeout(Some(REPLY_TIMEOUT)).map_err(|e| e.to_string())?;
+    let mut len = [0u8; 4];
+    stream.read_exact(&mut len).map_err(|e| format!("PC did not answer: {e}"))?;
+    let len = u32::from_be_bytes(len) as usize;
+    if len > 4096 {
+        return Err("PC sent malformed keys".into());
+    }
+    let mut bundle = vec![0u8; len];
+    stream.read_exact(&mut bundle).map_err(|e| format!("PC did not answer: {e}"))?;
+    let trusted = match expect {
+        Expect::Fingerprint(fp) => Sha256::digest(&bundle)[..16] == *fp,
+        Expect::Pinned(pinned) => bundle == pinned.as_bytes(),
+    };
+    if !trusted {
+        return Err("the PC's keys do not match this pairing; pair again".into());
+    }
+    let parsed: PreKeyBundle = serde_json::from_slice(&bundle).map_err(|_| "PC sent malformed keys".to_string())?;
+    let link = tether_link::join(stream, &parsed, identity, local, token.as_bytes()).map_err(|e| match e {
         LinkError::Refused if token.is_empty() => "this phone is no longer paired".to_string(),
         LinkError::Refused => "pairing refused: the code expired or was already used".to_string(),
         e => e.to_string(),
     })?;
     link.set_read_timeout(Some(REPLY_TIMEOUT)).map_err(|e| e.to_string())?;
-    Ok(link)
+    Ok((link, String::from_utf8_lossy(&bundle).into_owned()))
 }
 
-/// Pair with the text from `termdenctl remote pair` (`<invite>.<token>`).
+/// RFC 4648 base32 without padding.
+fn unbase32(text: &str) -> Option<Vec<u8>> {
+    let (mut bits, mut acc, mut out) = (0u32, 0u64, Vec::new());
+    for c in text.bytes() {
+        let v = match c {
+            b'A'..=b'Z' => c - b'A',
+            b'2'..=b'7' => c - b'2' + 26,
+            _ => return None,
+        };
+        acc = (acc << 5) | u64::from(v);
+        bits += 5;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((acc >> bits) as u8);
+        }
+    }
+    Some(out)
+}
+
+/// Pair with the code from `termdenctl remote pair` (scanned or pasted).
 #[tauri::command(async)]
 fn pair(app: AppHandle, conn: State<Conn>, text: String, name: String) -> R<Paired> {
     let text: String = text.chars().filter(|c| !c.is_whitespace()).collect();
-    let (invite_text, token) = text.rsplit_once('.').ok_or("not a termden pairing code")?;
-    let invite = SessionInvite::decode(invite_text).map_err(|e| e.to_string())?;
+    let bad = || "not a termden pairing code".to_string();
+    let rest = text.strip_prefix("TD1:").ok_or_else(bad)?;
+    let mut parts = rest.split('/');
+    let (Some(relay_addr), Some(code), Some(secret), None) = (parts.next(), parts.next(), parts.next(), parts.next()) else {
+        return Err(bad());
+    };
+    let secret = unbase32(secret).filter(|s| s.len() == 32).ok_or_else(bad)?;
+    let (token, fingerprint) = secret.split_at(16);
+    let code = code.to_lowercase();
     let name = match name.trim() {
         "" => "phone".to_string(),
         n => n.to_string(),
     };
     let id = Identity::generate();
-    let link = connect(&invite, &id, &name, token)?;
+    let (link, bundle) = connect(relay_addr, &code, Expect::Fingerprint(fingerprint), &id, &name, &hex(token))?;
     let (dh, sign) = id.secret_bytes();
-    let pairing = Pairing { invite: invite_text.into(), name: name.clone(), identity: (hex(&dh), hex(&sign)) };
-    fs::write(file(&app)?, serde_json::to_vec(&pairing).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
     let host = link.remote_name().to_string();
+    let pairing = Pairing {
+        relay: relay_addr.into(),
+        code,
+        bundle,
+        host: host.clone(),
+        name: name.clone(),
+        identity: (hex(&dh), hex(&sign)),
+    };
+    fs::write(file(&app)?, serde_json::to_vec(&pairing).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
     *conn.0.lock().unwrap() = Some(link);
     Ok(Paired { host, name })
 }
 
 #[tauri::command(async)]
 fn paired(app: AppHandle) -> R<Option<Paired>> {
-    Ok(load(&app)?.and_then(|p| {
-        let invite = SessionInvite::decode(&p.invite).ok()?;
-        Some(Paired { host: invite.host_name, name: p.name })
-    }))
+    Ok(load(&app)?.map(|p| Paired { host: p.host, name: p.name }))
 }
 
 #[tauri::command(async)]
@@ -131,8 +195,8 @@ fn call(app: AppHandle, conn: State<Conn>, line: String) -> R<String> {
     for attempt in 0..2 {
         if slot.is_none() {
             let p = load(&app)?.ok_or("not paired")?;
-            let invite = SessionInvite::decode(&p.invite).map_err(|e| e.to_string())?;
-            *slot = Some(connect(&invite, &identity(&p)?, &p.name, "")?);
+            let (link, _) = connect(&p.relay, &p.code, Expect::Pinned(&p.bundle), &identity(&p)?, &p.name, "")?;
+            *slot = Some(link);
         }
         let link = slot.as_ref().expect("connected above");
         let result = match link.send(line.as_bytes()) {
@@ -163,4 +227,13 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![pair, paired, forget, call])
         .run(tauri::generate_context!())
         .expect("error while running termden mobile");
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn unbase32_matches_rfc4648() {
+        assert_eq!(super::unbase32("MZXW6YTBOI").unwrap(), b"foobar");
+        assert_eq!(super::unbase32("mzxw"), None);
+    }
 }

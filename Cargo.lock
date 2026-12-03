@@ -5645,6 +5645,7 @@ dependencies = [
  "qrcode",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "termden-core",
  "tether-link",
  "wayland-client",

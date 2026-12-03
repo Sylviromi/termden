@@ -21,9 +21,9 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
-use termden_core::state::{runtime_dir, state_dir};
+use termden_core::state::state_dir;
 use tether_link::relay::{self, Role};
-use tether_link::{Client, Endpoint, HostKeys, Identity, SessionInvite, SignedPreKey};
+use tether_link::{Client, Endpoint, HostKeys, Identity, SignedPreKey};
 
 const APP: &str = "termden";
 /// rivy-heart, running tether-relay.
@@ -151,18 +151,16 @@ pub fn run(args: &[String]) -> Result<(), String> {
 
 fn pair() -> Result<(), String> {
     let mut store = Store::load()?;
-    let token = hex(&random::<16>());
+    let token = random::<16>();
     let now = now();
     store.tokens.retain(|t| t.expires > now);
     store.tokens.push(Token {
-        token: token.clone(),
+        token: hex(&token),
         expires: now + TOKEN_LIFETIME,
     });
     store.save()?;
-    let mut invite = SessionInvite::new(host_name(), store.relay.clone(), store.keys()?.bundle());
-    invite.code = store.code.clone();
-    let text = format!("{}.{token}", invite.encode());
-    // Low error correction keeps the code small enough for a terminal.
+    let text = pairing_text(&store, &token)?;
+    // Low error correction and the alphanumeric mode keep it terminal-sized.
     let qr = qrcode::QrCode::with_error_correction_level(text.as_bytes(), qrcode::EcLevel::L)
         .map_err(|e| e.to_string())?;
     // Light modules on a dark terminal, so the quiet zone draws as a border.
@@ -176,36 +174,50 @@ fn pair() -> Result<(), String> {
         art.lines().count(),
     );
     match terminal_size() {
-        Some((w, h)) if cols > w || rows + 2 > h => println!(
-            "The QR code ({cols}x{rows}) does not fit this terminal ({w}x{h}); open the image below."
+        Some((w, h)) if cols > w || rows > h => println!(
+            "The QR code needs {cols}x{rows} characters, this terminal is {w}x{h}: enlarge it, or paste the text below."
         ),
         _ => println!("{art}"),
     }
-    let svg = qr
-        .render::<qrcode::render::svg::Color>()
-        .min_dimensions(480, 480)
-        .build();
-    let file = runtime_dir().join("remote-pair.svg");
-    fs::write(&file, svg).map_err(|e| e.to_string())?;
-    match show_image(&file) {
-        Some(url) => println!("Full-size QR code: {url}"),
-        None => println!("Full-size QR code: {}", file.display()),
-    }
-    println!("\nScan it in the termden app, or paste:\n\n{text}\n");
+    println!("Scan it in the termden app, or paste:\n\n{text}\n");
     println!("Valid for 10 minutes, for one phone.");
     start()
 }
 
-/// The QR image on termden's results page, when run from a tile.
-fn show_image(file: &std::path::Path) -> Option<String> {
-    let me = std::env::var("TERMDEN_HARNESS").ok()?;
-    let body = serde_json::json!({
-        "from": me,
-        "title": "termden phone pairing",
-        "description": "Scan with the termden app. Valid 10 minutes, for one phone.",
-        "items": [{"path": file, "caption": "Pairing code"}],
-    });
-    crate::request(&format!("show {body}")).ok()
+/// The PC's public keys, as sent to the phone before every handshake.
+fn bundle_json(store: &Store) -> Result<Vec<u8>, String> {
+    serde_json::to_vec(&store.keys()?.bundle()).map_err(|e| e.to_string())
+}
+
+/// What the QR holds: `TD1:<relay>/<CODE>/<base32(token, fingerprint)>`, all in
+/// the QR alphanumeric set so it encodes small. The keys themselves are not in
+/// it: `session` sends them first and the phone checks them against the
+/// fingerprint (the first 16 bytes of their SHA-256).
+fn pairing_text(store: &Store, token: &[u8; 16]) -> Result<String, String> {
+    let digest = <sha2::Sha256 as sha2::Digest>::digest(bundle_json(store)?);
+    let mut secret = token.to_vec();
+    secret.extend_from_slice(&digest[..16]);
+    Ok(format!(
+        "TD1:{}/{}/{}",
+        store.relay,
+        store.code.to_uppercase(),
+        base32(&secret)
+    ))
+}
+
+/// RFC 4648 base32 without padding: uppercase letters and digits only.
+fn base32(bytes: &[u8]) -> String {
+    const ALPHABET: &[u8; 32] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+    let mut out = String::new();
+    for chunk in bytes.chunks(5) {
+        let mut buf = [0u8; 5];
+        buf[..chunk.len()].copy_from_slice(chunk);
+        let n = u64::from_be_bytes([0, 0, 0, buf[0], buf[1], buf[2], buf[3], buf[4]]);
+        for i in 0..(chunk.len() * 8).div_ceil(5) {
+            out.push(ALPHABET[(n >> (35 - 5 * i) & 31) as usize] as char);
+        }
+    }
+    out
 }
 
 fn terminal_size() -> Option<(usize, usize)> {
@@ -327,7 +339,15 @@ fn wait_paired(stream: &mut TcpStream) -> bool {
     }
 }
 
-fn session(stream: TcpStream, keys: &HostKeys) {
+fn session(mut stream: TcpStream, keys: &HostKeys) {
+    // The phone checks these against its pairing (QR fingerprint, then pinned).
+    let bundle = serde_json::to_vec(&keys.bundle()).expect("bundle serializes");
+    let sent = stream
+        .write_all(&(bundle.len() as u32).to_be_bytes())
+        .and_then(|()| stream.write_all(&bundle));
+    if sent.is_err() {
+        return;
+    }
     let name = host_name();
     let local = Endpoint {
         app: APP,
@@ -607,6 +627,34 @@ mod tests {
         assert!(check("focus 3").is_err());
         assert!(check("screen 3\nreload").is_err());
         assert!(check("").is_err());
+    }
+
+    #[test]
+    fn base32_matches_rfc4648() {
+        assert_eq!(base32(b"foobar"), "MZXW6YTBOI");
+        assert_eq!(base32(b"f"), "MY");
+    }
+
+    #[test]
+    fn pairing_qr_is_alphanumeric_and_small() {
+        let keys = HostKeys::reusable(Identity::generate());
+        let (dh, sign) = keys.identity.secret_bytes();
+        let mut s = store();
+        s.code = format!("td-{}", hex(&[0xab; 14]));
+        s.identity = (hex(&dh), hex(&sign));
+        s.prekey = (
+            hex(&keys.signed_prekey.secret.to_bytes()),
+            hex(&keys.signed_prekey.signature),
+        );
+        let text = pairing_text(&s, &[7; 16]).unwrap();
+        assert!(
+            text.chars()
+                .all(|c| c.is_ascii_digit() || c.is_ascii_uppercase() || ":/.-".contains(c)),
+            "{text}"
+        );
+        let qr = qrcode::QrCode::with_error_correction_level(text.as_bytes(), qrcode::EcLevel::L)
+            .unwrap();
+        assert!(qr.width() <= 37, "QR is {} modules wide", qr.width());
     }
 
     #[test]
