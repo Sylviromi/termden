@@ -38,11 +38,16 @@ the phone share control of the same tiles. It works from any network: the PC
 and the phone both dial out to a relay (rivy-heart by default).
 
 ```sh
-termdenctl remote serve     # keep running on the PC (a shell tile works; tmux keeps it alive)
-termdenctl remote pair      # QR code for the app, valid 10 minutes for one phone
-termdenctl remote devices   # paired phones; `remote revoke <name>` unpairs one
+termdenctl remote pair      # QR code for the app (valid 10 minutes, one phone); starts the server
+termdenctl remote status    # is the server up, which phones are paired
+termdenctl remote revoke <name>   # unpair a phone
 scripts/android.sh          # build the APK into target/android/termden.apk
 ```
+
+The server runs in the background, one per user (`remote.lock`), and termden
+starts it on launch once a phone was ever paired, so the phone stays reachable
+whenever termden runs. `remote stop` / `remote start` control it by hand; its
+log is `~/.local/state/termden/remote.log`.
 
 Traffic is end-to-end encrypted with [tether](https://github.com/Sylviromi/tether)
 (X3DH and the Double Ratchet, the Signal protocol primitives). The relay keeps

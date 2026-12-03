@@ -39,7 +39,7 @@ serde_json = "1"
 serde.workspace = true
 # termdenctl remote: end-to-end encrypted link to the phone app through a relay.
 tether-link = { git = "https://github.com/Sylviromi/tether", tag = "v0.1.0" }
-qrcode = { version = "0.14", default-features = false }
+qrcode = { version = "0.14", default-features = false, features = ["svg"] }
 # Asks the compositor whether it draws title bars (decorations.rs).
 wayland-client = "0.31"
 

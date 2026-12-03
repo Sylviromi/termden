@@ -194,6 +194,24 @@ impl TermdenApp {
             control::listen(cx);
             crate::choices::listen(cx);
             Self::watch_updates(cx);
+            // Paired phones reconnect on their own: keep their server up
+            // (`remote start` is a no-op when it runs). Not for test instances.
+            let paired = termden_core::state::state_dir().join("remote.json").exists();
+            if paired && std::env::var_os("TERMDEN_CONTROL_SOCKET").is_none() {
+                let ctl = crate::pty::bin_dir().map(|dir| dir.join("termdenctl"));
+                let child = ctl.and_then(|ctl| {
+                    std::process::Command::new(ctl)
+                        .args(["remote", "start"])
+                        .stdin(std::process::Stdio::null())
+                        .stdout(std::process::Stdio::null())
+                        .stderr(std::process::Stdio::null())
+                        .spawn()
+                        .ok()
+                });
+                if let Some(mut child) = child {
+                    std::thread::spawn(move || child.wait());
+                }
+            }
         }
         crate::stats::watch(cx);
 

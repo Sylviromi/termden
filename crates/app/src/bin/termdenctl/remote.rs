@@ -6,16 +6,22 @@
 //! the phone is one control-socket line from `ALLOWED`; the reply is the
 //! control output. Pairing pins the phone's identity key with a single-use
 //! token from `remote pair`; anything else is refused in the handshake.
+//!
+//! `serve` runs in the background: `pair` and termden's startup launch it
+//! (`start`), and a lock on `remote.lock` keeps it to one per user.
 
 use std::fs;
 use std::io::{ErrorKind, Read, Write};
 use std::net::TcpStream;
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
+use std::process::{Command, Stdio};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
-use termden_core::state::state_dir;
+use termden_core::state::{runtime_dir, state_dir};
 use tether_link::relay::{self, Role};
 use tether_link::{Client, Endpoint, HostKeys, Identity, SessionInvite, SignedPreKey};
 
@@ -45,8 +51,12 @@ const RELAY_SILENCE: Duration = Duration::from_secs(45);
 
 const USAGE: &str = "\
 usage: termdenctl remote <command>
-  pair             print a QR code for the termden phone app (valid 10 minutes, once)
-  serve            connect this PC to the relay and serve paired phones (keep it running)
+  pair             QR code for the termden phone app (valid 10 minutes, once);
+                   also starts the background server
+  status           is the server running, and which phones are paired
+  start | stop     start or stop the background server (termden starts it on
+                   launch once a phone is paired)
+  serve            run the server in the foreground (what `start` launches)
   devices          list paired phones
   revoke <name>    unpair a phone (also drops its live connection)
   relay [host:port] show or set the relay (default: rivy-heart)";
@@ -81,6 +91,30 @@ pub fn run(args: &[String]) -> Result<(), String> {
     match args.first().map(String::as_str) {
         Some("pair") => pair(),
         Some("serve") => serve(),
+        Some("start") => start(),
+        Some("stop") => match running() {
+            Some(pid) => {
+                // SAFETY: plain kill(2) on a pid read from our own lock file.
+                unsafe { libc::kill(pid, libc::SIGTERM) };
+                println!("stopped the remote server (pid {pid})");
+                Ok(())
+            }
+            None => Err("the remote server is not running".into()),
+        },
+        Some("status") => {
+            let store = Store::load()?;
+            match running() {
+                Some(pid) => println!("serving on relay {} (pid {pid})", store.relay),
+                None => println!("not running: `termdenctl remote start`"),
+            }
+            for d in &store.devices {
+                println!("  {}\tpaired {}", d.name, ago(d.added));
+            }
+            if store.devices.is_empty() {
+                println!("  no phone paired yet: `termdenctl remote pair`");
+            }
+            Ok(())
+        }
         Some("devices") => {
             for d in Store::load()?.devices {
                 println!("{}\tpaired {}", d.name, ago(d.added));
@@ -128,18 +162,122 @@ fn pair() -> Result<(), String> {
     let mut invite = SessionInvite::new(host_name(), store.relay.clone(), store.keys()?.bundle());
     invite.code = store.code.clone();
     let text = format!("{}.{token}", invite.encode());
-    let qr = qrcode::QrCode::new(text.as_bytes()).map_err(|e| e.to_string())?;
+    // Low error correction keeps the code small enough for a terminal.
+    let qr = qrcode::QrCode::with_error_correction_level(text.as_bytes(), qrcode::EcLevel::L)
+        .map_err(|e| e.to_string())?;
+    // Light modules on a dark terminal, so the quiet zone draws as a border.
     let art = qr
         .render::<qrcode::render::unicode::Dense1x2>()
         .dark_color(qrcode::render::unicode::Dense1x2::Light)
         .light_color(qrcode::render::unicode::Dense1x2::Dark)
         .build();
-    println!("{art}\n\nScan this in the termden app, or paste:\n\n{text}\n");
-    println!("Valid for 10 minutes, for one phone. `termdenctl remote serve` must be running.");
+    let (cols, rows) = (
+        art.lines().map(|l| l.chars().count()).max().unwrap_or(0),
+        art.lines().count(),
+    );
+    match terminal_size() {
+        Some((w, h)) if cols > w || rows + 2 > h => println!(
+            "The QR code ({cols}x{rows}) does not fit this terminal ({w}x{h}); open the image below."
+        ),
+        _ => println!("{art}"),
+    }
+    let svg = qr
+        .render::<qrcode::render::svg::Color>()
+        .min_dimensions(480, 480)
+        .build();
+    let file = runtime_dir().join("remote-pair.svg");
+    fs::write(&file, svg).map_err(|e| e.to_string())?;
+    match show_image(&file) {
+        Some(url) => println!("Full-size QR code: {url}"),
+        None => println!("Full-size QR code: {}", file.display()),
+    }
+    println!("\nScan it in the termden app, or paste:\n\n{text}\n");
+    println!("Valid for 10 minutes, for one phone.");
+    start()
+}
+
+/// The QR image on termden's results page, when run from a tile.
+fn show_image(file: &std::path::Path) -> Option<String> {
+    let me = std::env::var("TERMDEN_HARNESS").ok()?;
+    let body = serde_json::json!({
+        "from": me,
+        "title": "termden phone pairing",
+        "description": "Scan with the termden app. Valid 10 minutes, for one phone.",
+        "items": [{"path": file, "caption": "Pairing code"}],
+    });
+    crate::request(&format!("show {body}")).ok()
+}
+
+fn terminal_size() -> Option<(usize, usize)> {
+    let mut size: libc::winsize = unsafe { std::mem::zeroed() };
+    // SAFETY: TIOCGWINSZ fills a winsize; failure leaves us with None.
+    let ok = unsafe { libc::ioctl(libc::STDOUT_FILENO, libc::TIOCGWINSZ, &mut size) } == 0;
+    (ok && size.ws_col > 0).then_some((size.ws_col as usize, size.ws_row as usize))
+}
+
+fn lock_path() -> PathBuf {
+    state_dir().join("remote.lock")
+}
+
+/// Pid of the running server, if its lock is held.
+fn running() -> Option<i32> {
+    let file = fs::File::open(lock_path()).ok()?;
+    // SAFETY: flock on an fd we own; a held lock makes this fail.
+    if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_SH | libc::LOCK_NB) } == 0 {
+        return None;
+    }
+    fs::read_to_string(lock_path()).ok()?.trim().parse().ok()
+}
+
+/// Launch `serve` detached (own session, output to `remote.log`), unless one runs.
+pub fn start() -> Result<(), String> {
+    if let Some(pid) = running() {
+        println!("The remote server is running (pid {pid}).");
+        return Ok(());
+    }
+    let _ = fs::create_dir_all(state_dir());
+    let log = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(state_dir().join("remote.log"))
+        .map_err(|e| e.to_string())?;
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let mut cmd = Command::new(exe);
+    cmd.args(["remote", "serve"])
+        .stdin(Stdio::null())
+        .stdout(log.try_clone().map_err(|e| e.to_string())?)
+        .stderr(log);
+    // SAFETY: setsid is async-signal-safe; it detaches from this terminal so
+    // closing it does not hang the server up.
+    unsafe {
+        cmd.pre_exec(|| {
+            libc::setsid();
+            Ok(())
+        });
+    }
+    cmd.spawn().map_err(|e| e.to_string())?;
+    println!(
+        "Started the remote server in the background; it stays up until `termdenctl remote stop`."
+    );
     Ok(())
 }
 
 fn serve() -> Result<(), String> {
+    let _ = fs::create_dir_all(state_dir());
+    let lock = fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(false)
+        .open(lock_path())
+        .map_err(|e| e.to_string())?;
+    // SAFETY: flock on an fd we own, held until this process exits.
+    if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+        println!("termden remote: already running");
+        return Ok(());
+    }
+    lock.set_len(0)
+        .and_then(|()| (&lock).write_all(std::process::id().to_string().as_bytes()))
+        .map_err(|e| e.to_string())?;
     let mut backoff = 1;
     let mut announced = false;
     println!("termden remote: serving paired phones (ctrl-c stops)");
@@ -158,10 +296,13 @@ fn serve() -> Result<(), String> {
         if !announced {
             announced = true;
             let paired = match store.devices.len() {
-                0 => "no phone paired yet: run `termdenctl remote pair` in another terminal".into(),
+                0 => "no phone paired yet: run `termdenctl remote pair`".into(),
                 n => format!("{n} paired phone(s), see `termdenctl remote devices`"),
             };
-            println!("connected to relay {}; waiting for phones ({paired})", store.relay);
+            println!(
+                "connected to relay {}; waiting for phones ({paired})",
+                store.relay
+            );
         }
         backoff = 1;
         if wait_paired(&mut stream) {

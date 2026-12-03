@@ -306,7 +306,11 @@ To add one: put its Ghostty theme file name, id and display name in
 
 ### Phone
 
-- `termdenctl remote serve` is the PC end: it dials the relay as host under
+- `termdenctl remote serve` is the PC end, run detached by `remote start`
+  (which `pair` and the app's startup call when `remote.json` exists; not in
+  test instances, which set `TERMDEN_CONTROL_SOCKET`). A flock on
+  `remote.lock` keeps one per user; after rebuilding termdenctl, `remote stop`
+  then `start` to run the new code. It dials the relay as host under
   the code in `state_dir()/remote.json` (0600: host keys, pinned devices,
   pairing tokens), serves each phone on a thread and dials again. Each phone
   message is one control line, checked against `remote::ALLOWED`; the reply
@@ -323,6 +327,10 @@ To add one: put its Ghostty theme file name, id and display name in
 - `cargo run -p termden --example remote_join -- <pairing text> <line>...`
   stands in for the phone when testing `remote serve` (use a throwaway
   `XDG_STATE_HOME` and a fresh headless instance).
+- The app's release build has R8 off: shrinking broke ML Kit and the barcode
+  plugin (reflection), crashing on scan. The scanner runs `windowed` (camera
+  behind a transparent page) so Cancel and Back stay in our UI; it needs
+  `request_permissions` before `scan`.
 - Build the APK with `scripts/android.sh [aarch64|x86_64]`; the release key
   is `~/.config/termden/android-release.jks` (outside the repo). Test in the
   `rhodon` AVD headless (`emulator -no-window`), never a window on the desktop.
