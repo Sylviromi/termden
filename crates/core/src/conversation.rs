@@ -101,7 +101,7 @@ fn clip(text: &str, max: usize) -> String {
 /// when there is one (a heredoc command says little on a phone), else its
 /// path, command or pattern.
 fn tool_summary(input: &Value) -> String {
-    const KEYS: [&str; 8] = [
+    const KEYS: [&str; 9] = [
         "description",
         "file_path",
         "path",
@@ -110,6 +110,8 @@ fn tool_summary(input: &Value) -> String {
         "url",
         "query",
         "prompt",
+        // opencode's `execute`: a script calling the other tools.
+        "code",
     ];
     let text = KEYS
         .iter()
@@ -372,18 +374,28 @@ fn opencode_turns(session: &str, limit: usize) -> Vec<Turn> {
     let _ = conn.busy_timeout(Duration::from_millis(400));
     // Messages, not turns, are limited here: one reply holds several turns.
     let Ok(mut stmt) = conn.prepare(
-        "SELECT type, data FROM (SELECT seq, type, data FROM session_message \
+        "SELECT id, type, data FROM (SELECT id, seq, type, data FROM session_message \
          WHERE session_id = ?1 AND type IN ('user', 'assistant') ORDER BY seq DESC LIMIT ?2) \
          ORDER BY seq",
     ) else {
         return turns;
     };
     let Ok(rows) = stmt.query_map((session, limit as i64), |row| {
-        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, String>(2)?,
+        ))
     }) else {
         return turns;
     };
-    for (kind, data) in rows.flatten() {
+    let rows: Vec<_> = rows.flatten().collect();
+    // opencode 2.4 keeps an assistant message's blocks in `session_part`
+    // (one row each, same shape) and leaves `content` empty.
+    let mut parts = conn
+        .prepare("SELECT data FROM session_part WHERE message_id = ?1 ORDER BY ordinal")
+        .ok();
+    for (id, kind, data) in rows {
         let Ok(data) = serde_json::from_str::<Value>(&data) else {
             continue;
         };
@@ -402,7 +414,21 @@ fn opencode_turns(session: &str, limit: usize) -> Vec<Turn> {
             }
             continue;
         }
-        for block in data["content"].as_array().into_iter().flatten() {
+        let blocks = match data["content"].as_array() {
+            Some(blocks) if !blocks.is_empty() => blocks.clone(),
+            _ => parts
+                .as_mut()
+                .and_then(|stmt| {
+                    stmt.query_map([&id], |row| row.get::<_, String>(0))
+                        .ok()
+                        .map(|rows| rows.flatten().collect::<Vec<_>>())
+                })
+                .unwrap_or_default()
+                .iter()
+                .filter_map(|part| serde_json::from_str(part).ok())
+                .collect(),
+        };
+        for block in &blocks {
             match block["type"].as_str() {
                 Some("text") => push_text(
                     &mut turns,
