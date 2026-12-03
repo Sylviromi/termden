@@ -405,13 +405,52 @@ fn session(mut stream: TcpStream, keys: &HostKeys) {
         if !Store::load().is_ok_and(|s| s.devices.iter().any(|d| d.key == key)) {
             break;
         }
-        let reply = answer(&String::from_utf8_lossy(&message));
+        let line = String::from_utf8_lossy(&message);
+        let reply = answer(&line);
+        log_action(&client.name, &line, &reply);
         if link.send(&reply).is_err() {
+            println!("{}: reply lost", client.name);
             break;
         }
     }
     link.shutdown();
     println!("{} disconnected", client.name);
+}
+
+/// Actions (not the polling) and every error go to `remote.log`. Typed text
+/// is logged by length only.
+fn log_action(phone: &str, line: &str, reply: &[u8]) {
+    const POLLS: [&str; 7] = [
+        "ping",
+        "state",
+        "screen",
+        "history",
+        "conversation",
+        "image",
+        "inbox",
+    ];
+    let reply = String::from_utf8_lossy(reply);
+    let mut words = line.split_whitespace();
+    let verb = words.next().unwrap_or("");
+    if POLLS.contains(&verb) && !reply.starts_with("error: ") {
+        return;
+    }
+    let shown = match verb {
+        "send" => format!(
+            "send {} ({} chars)",
+            words.next().unwrap_or("?"),
+            line.len()
+        ),
+        _ => line.chars().take(80).collect(),
+    };
+    let reply: String = reply
+        .lines()
+        .next()
+        .unwrap_or("")
+        .chars()
+        .take(120)
+        .collect();
+    println!("{phone}: {shown} -> {reply}");
 }
 
 /// The reply to one phone request. A few are served here, off termden's UI
