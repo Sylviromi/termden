@@ -141,6 +141,7 @@ fn pair() -> Result<(), String> {
 
 fn serve() -> Result<(), String> {
     let mut backoff = 1;
+    let mut announced = false;
     println!("termden remote: serving paired phones (ctrl-c stops)");
     loop {
         let store = Store::load()?;
@@ -154,6 +155,14 @@ fn serve() -> Result<(), String> {
                 continue;
             }
         };
+        if !announced {
+            announced = true;
+            let paired = match store.devices.len() {
+                0 => "no phone paired yet: run `termdenctl remote pair` in another terminal".into(),
+                n => format!("{n} paired phone(s), see `termdenctl remote devices`"),
+            };
+            println!("connected to relay {}; waiting for phones ({paired})", store.relay);
+        }
         backoff = 1;
         if wait_paired(&mut stream) {
             // Serve this phone on its own thread and dial again for the next one.
