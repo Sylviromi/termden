@@ -163,12 +163,7 @@ fn pair() -> Result<(), String> {
     // Low error correction and the alphanumeric mode keep it terminal-sized.
     let qr = qrcode::QrCode::with_error_correction_level(text.as_bytes(), qrcode::EcLevel::L)
         .map_err(|e| e.to_string())?;
-    // Light modules on a dark terminal, so the quiet zone draws as a border.
-    let art = qr
-        .render::<qrcode::render::unicode::Dense1x2>()
-        .dark_color(qrcode::render::unicode::Dense1x2::Light)
-        .light_color(qrcode::render::unicode::Dense1x2::Dark)
-        .build();
+    let art = qr_art(&qr);
     let (cols, rows) = (
         art.lines().map(|l| l.chars().count()).max().unwrap_or(0),
         art.lines().count(),
@@ -182,6 +177,37 @@ fn pair() -> Result<(), String> {
     println!("Scan it in the termden app, or paste:\n\n{text}\n");
     println!("Valid for 10 minutes, for one phone.");
     start()
+}
+
+/// Half blocks, light modules drawn so it reads on a dark terminal, with a
+/// 2-module border: the spec's 4 only makes the code bigger, phone scanners
+/// read 2 fine.
+fn qr_art(qr: &qrcode::QrCode) -> String {
+    const PAD: usize = 2;
+    let (w, colors) = (qr.width(), qr.to_colors());
+    let size = w + 2 * PAD;
+    // None: outside the code, left as terminal background.
+    let light = |x: usize, y: usize| {
+        (y < size).then(|| {
+            let inside = (PAD..w + PAD).contains(&x) && (PAD..w + PAD).contains(&y);
+            !inside || colors[(y - PAD) * w + x - PAD] == qrcode::Color::Light
+        })
+    };
+    let mut art = String::new();
+    for y in (0..size).step_by(2) {
+        for x in 0..size {
+            art.push(
+                match (light(x, y) == Some(true), light(x, y + 1) == Some(true)) {
+                    (true, true) => '█',
+                    (true, false) => '▀',
+                    (false, true) => '▄',
+                    (false, false) => ' ',
+                },
+            );
+        }
+        art.push('\n');
+    }
+    art
 }
 
 /// The PC's public keys, as sent to the phone before every handshake.
