@@ -1,7 +1,8 @@
 //! The phone end of `termdenctl remote`: pairs once with a PC by the code
 //! `remote pair` shows, then runs control lines over an end-to-end encrypted
-//! tether link through the relay. The UI (`../ui`) only calls `pair`, `call`,
-//! `paired` and `forget`.
+//! tether link through the relay. The UI (`../ui`) calls `pair`, `call`,
+//! `paired`, `forget`, and `update_available` / `update` for new app builds,
+//! which the PC serves over the same link.
 //!
 //! The pairing code is `TD1:<relay>/<CODE>/<base32(token, fingerprint)>`. The
 //! PC sends its public keys first on every connection: on pairing they must
@@ -186,15 +187,20 @@ fn forget(app: AppHandle, conn: State<Conn>) -> R<()> {
     }
 }
 
-/// Run one control line on the PC and return its output. Calls are serialized
-/// on the one link. A link found dead on send is redialed once; a lost reply
-/// is not retried, since the PC may already have typed the line.
+/// Run one control line on the PC and return its output.
 #[tauri::command(async)]
 fn call(app: AppHandle, conn: State<Conn>, line: String) -> R<String> {
+    request(&app, &conn, &line).map(|reply| String::from_utf8_lossy(&reply).into_owned())
+}
+
+/// One request over the link. Calls are serialized on the one link. A link
+/// found dead on send is redialed once; a lost reply is not retried, since the
+/// PC may already have typed the line.
+fn request(app: &AppHandle, conn: &Conn, line: &str) -> R<Vec<u8>> {
     let mut slot = conn.0.lock().unwrap();
     for attempt in 0..2 {
         if slot.is_none() {
-            let p = load(&app)?.ok_or("not paired")?;
+            let p = load(app)?.ok_or("not paired")?;
             let (link, _) = connect(&p.relay, &p.code, Expect::Pinned(&p.bundle), &identity(&p)?, &p.name, "")?;
             *slot = Some(link);
         }
@@ -205,7 +211,7 @@ fn call(app: AppHandle, conn: State<Conn>, line: String) -> R<String> {
             Ok(()) => link.recv().map_err(|e| (e, false)),
         };
         match result {
-            Ok(reply) => return Ok(String::from_utf8_lossy(&reply).into_owned()),
+            Ok(reply) => return Ok(reply),
             Err((e, retry)) => {
                 link.shutdown();
                 *slot = None;
@@ -218,13 +224,75 @@ fn call(app: AppHandle, conn: State<Conn>, line: String) -> R<String> {
     unreachable!("the second attempt returns")
 }
 
+/// This build's number (`scripts/android.sh` sets it from the commit count).
+const BUILD: &str = env!("TERMDEN_APP_BUILD");
+
+/// What `remote serve` says about the APK it can hand out.
+#[derive(Deserialize)]
+struct Offer {
+    build: u64,
+    abi: String,
+    size: usize,
+    sha256: String,
+}
+
+fn offer(app: &AppHandle, conn: &Conn) -> R<Option<Offer>> {
+    let reply = request(app, conn, "app-info")?;
+    let newer = |o: &Offer| o.abi == std::env::consts::ARCH && o.build > BUILD.parse().unwrap_or(0);
+    Ok(serde_json::from_slice::<Offer>(&reply).ok().filter(newer))
+}
+
+/// The newer build the PC offers for this phone, if any.
+#[tauri::command(async)]
+fn update_available(app: AppHandle, conn: State<Conn>) -> R<Option<u64>> {
+    Ok(offer(&app, &conn)?.map(|o| o.build))
+}
+
+/// Download the PC's build over the link, check it, and hand it to Android's
+/// installer (which only accepts an APK signed with this app's key).
+#[tauri::command(async)]
+fn update(app: AppHandle, conn: State<Conn>) -> R<()> {
+    let offer = offer(&app, &conn)?.ok_or("no newer build on the PC")?;
+    let mut apk = Vec::with_capacity(offer.size);
+    while apk.len() < offer.size {
+        let chunk = request(&app, &conn, &format!("app-chunk {}", apk.len()))?;
+        if chunk.is_empty() || chunk.starts_with(b"error: ") {
+            return Err(format!("download failed: {}", String::from_utf8_lossy(&chunk)));
+        }
+        apk.extend_from_slice(&chunk);
+    }
+    if hex(&Sha256::digest(&apk)) != offer.sha256 {
+        return Err("the download is corrupt; try again".into());
+    }
+    let path = app.path().app_cache_dir().map_err(|e| e.to_string())?.join("update.apk");
+    fs::create_dir_all(path.parent().expect("cache dir has a parent")).map_err(|e| e.to_string())?;
+    fs::write(&path, &apk).map_err(|e| e.to_string())?;
+    #[cfg(mobile)]
+    app.state::<Android>()
+        .0
+        .run_mobile_plugin::<serde_json::Value>("install", serde_json::json!({ "path": path }))
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// The app's Kotlin side (TermdenPlugin.kt): the package installer.
+#[cfg(mobile)]
+struct Android(tauri::plugin::PluginHandle<tauri::Wry>);
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let builder = tauri::Builder::default().manage(Conn::default());
     #[cfg(mobile)]
-    let builder = builder.plugin(tauri_plugin_barcode_scanner::init());
+    let builder = builder.plugin(tauri_plugin_barcode_scanner::init()).plugin(
+        tauri::plugin::Builder::<tauri::Wry, ()>::new("termden")
+            .setup(|app, api| {
+                app.manage(Android(api.register_android_plugin("dev.termden.mobile", "TermdenPlugin")?));
+                Ok(())
+            })
+            .build(),
+    );
     builder
-        .invoke_handler(tauri::generate_handler![pair, paired, forget, call])
+        .invoke_handler(tauri::generate_handler![pair, paired, forget, call, update_available, update])
         .run(tauri::generate_context!())
         .expect("error while running termden mobile");
 }

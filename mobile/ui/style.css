@@ -163,3 +163,35 @@ html.scanning .screen { display: none !important; }
 .scanner p { margin: 0; padding: 8px 14px; border-radius: var(--radius); background: rgba(17, 17, 27, 0.8); }
 .scanner .frame { width: 72vw; height: 72vw; border: 3px solid var(--blue); border-radius: 20px; }
 .scanner button { min-width: 140px; background: rgba(17, 17, 27, 0.8); }
+
+/* Update banner */
+.update { display: flex; align-items: center; gap: 12px; margin: 12px 16px 0; padding: 10px 10px 10px 14px; background: var(--base); border: 1px solid var(--surface0); border-radius: var(--radius); font-size: 13px; }
+.update span { flex: 1; }
+.update button { background: var(--blue); color: var(--crust); font-weight: 600; }
+
+/* Tile: Chat | Terminal */
+.tabs { display: flex; gap: 6px; padding: 8px 12px; background: var(--mantle); }
+.tabs button { flex: 1; min-height: 36px; font-size: 14px; background: transparent; color: var(--subtext); }
+.tabs button[aria-selected="true"] { background: var(--surface0); color: var(--text); font-weight: 600; }
+
+.chat { flex: 1; overflow-y: auto; padding: 14px 12px; display: flex; flex-direction: column; gap: 10px; overscroll-behavior: contain; }
+.msg { max-width: 92%; padding: 10px 13px; border-radius: 16px; overflow-wrap: anywhere; }
+.msg.user { align-self: flex-end; background: var(--surface0); border-bottom-right-radius: 6px; white-space: pre-wrap; }
+.msg.assistant { align-self: stretch; max-width: none; background: var(--base); border-bottom-left-radius: 6px; }
+.msg p { margin: 0 0 8px; }
+.msg p:last-child, .msg ul:last-child, .msg pre:last-child { margin-bottom: 0; }
+.msg .md-h { font-weight: 600; }
+.msg ul { margin: 0 0 8px; padding-left: 20px; }
+.msg code { font-size: 12px; }
+.md-code { margin: 0 0 8px; padding: 10px; background: var(--crust); border-radius: 8px; overflow-x: auto; font: 12px/1.4 "JetBrainsMono NF", "Adwaita Mono", monospace; }
+.tool { display: flex; gap: 8px; align-items: baseline; padding: 0 4px; margin: -5px 0; font-size: 12px; color: var(--subtext); min-width: 0; }
+.tool-name { flex: none; font-weight: 600; color: var(--mauve); }
+.tool-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: "JetBrainsMono NF", monospace; }
+.tool.failed .tool-name { color: var(--red); }
+.busy { align-self: flex-start; color: var(--blue); font-size: 13px; padding: 2px 4px; }
+.busy::after { content: ""; animation: dots 1.2s steps(4, end) infinite; }
+@keyframes dots { 0% { content: ""; } 25% { content: "."; } 50% { content: ".."; } 75% { content: "..."; } }
+
+.ask { background: var(--mantle); border-top: 1px solid var(--surface0); padding: 8px 10px 0; }
+.ask p { margin: 0 0 6px; color: var(--yellow); font-size: 13px; font-weight: 600; }
+.ask pre { margin: 0; max-height: 38vh; overflow: auto; padding: 8px; background: var(--base); border-radius: 8px; font: 11px/1.35 "JetBrainsMono NF", "Adwaita Mono", monospace; }

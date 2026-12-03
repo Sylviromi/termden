@@ -43,7 +43,13 @@ const ALLOWED: &[&str] = &[
     "restart",
     "activate",
     "mail-send",
+    // Served by `answer` itself:
+    "conversation",
+    "app-info",
+    "app-chunk",
 ];
+/// Bytes of the app update per message.
+const APP_CHUNK: u64 = 512 * 1024;
 const MAX_FRAME: usize = 1 << 20;
 const TOKEN_LIFETIME: u64 = 10 * 60;
 /// The relay pings a waiting host every 15 s; silence this long means the link is dead.
@@ -401,17 +407,102 @@ fn session(mut stream: TcpStream, keys: &HostKeys) {
         if !Store::load().is_ok_and(|s| s.devices.iter().any(|d| d.key == key)) {
             break;
         }
-        let line = String::from_utf8_lossy(&message);
-        let reply = match check(&line) {
-            Ok(()) => crate::request(&line).unwrap_or_else(|e| format!("error: {e}")),
-            Err(e) => format!("error: {e}"),
-        };
-        if link.send(reply.as_bytes()).is_err() {
+        let reply = answer(&String::from_utf8_lossy(&message));
+        if link.send(&reply).is_err() {
             break;
         }
     }
     link.shutdown();
     println!("{} disconnected", client.name);
+}
+
+/// The reply to one phone request. A few are served here, off termden's UI
+/// thread and without a round trip through the app; the rest go to the
+/// control socket.
+fn answer(line: &str) -> Vec<u8> {
+    if let Err(e) = check(line) {
+        return format!("error: {e}").into_bytes();
+    }
+    let words: Vec<&str> = line.split_whitespace().collect();
+    let local = match words.as_slice() {
+        ["screen", h, "ansi"] => Some(capture(h, None)),
+        ["history", h, lines, "ansi"] => Some(capture(h, Some(lines))),
+        ["conversation", h, rest @ ..] => Some(conversation(h, rest.first().copied())),
+        ["app-info"] => {
+            Some(fs::read_to_string(app_dir().join("build.json")).or(Ok("none".into())))
+        }
+        ["app-chunk", offset] => {
+            return app_chunk(offset).unwrap_or_else(|e| format!("error: {e}").into_bytes());
+        }
+        _ => None,
+    };
+    local
+        .unwrap_or_else(|| crate::request(line))
+        .unwrap_or_else(|e| format!("error: {e}"))
+        .into_bytes()
+}
+
+/// A pane with its colours (SGR escapes), from tmux: the visible screen, or
+/// the last `lines` of scrollback and screen.
+fn capture(harness: &str, lines: Option<&str>) -> Result<String, String> {
+    let id: u64 = harness.parse().map_err(|_| "harness id expected")?;
+    let socket = std::env::var("TERMDEN_TMUX_SOCKET").unwrap_or_else(|_| "termden".into());
+    let mut cmd = Command::new("tmux");
+    cmd.args([
+        "-L",
+        &socket,
+        "capture-pane",
+        "-p",
+        "-e",
+        "-t",
+        &format!("td-{id}"),
+    ]);
+    if let Some(lines) = lines {
+        let lines: u32 = lines.parse().map_err(|_| "line count expected")?;
+        cmd.args(["-J", "-S", &format!("-{lines}")]);
+    }
+    let out = cmd.output().map_err(|e| format!("tmux: {e}"))?;
+    if !out.status.success() {
+        return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).trim_end().to_string())
+}
+
+/// The agent's conversation as JSON turns (see `termden_core::conversation`).
+fn conversation(harness: &str, limit: Option<&str>) -> Result<String, String> {
+    let id: u32 = harness.parse().map_err(|_| "harness id expected")?;
+    let state: serde_json::Value =
+        serde_json::from_str(&crate::request("state")?).map_err(|e| e.to_string())?;
+    let kind = state["workspaces"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|ws| ws["harnesses"].as_array().into_iter().flatten())
+        .find(|h| h["id"] == id)
+        .and_then(|h| serde_json::from_value(h["kind"].clone()).ok())
+        .ok_or("unknown harness")?;
+    let limit = limit.and_then(|n| n.parse().ok()).unwrap_or(80);
+    let turns =
+        termden_core::conversation::conversation(termden_core::HarnessId::new(id), kind, limit);
+    serde_json::to_string(&turns).map_err(|e| e.to_string())
+}
+
+/// Where `scripts/android.sh` publishes the phone app: `termden.apk` and
+/// `build.json` (`{build, abi, size, sha256}`). Phones on an older build
+/// download it from here over their link.
+fn app_dir() -> PathBuf {
+    state_dir().join("app")
+}
+
+fn app_chunk(offset: &str) -> Result<Vec<u8>, String> {
+    let offset: u64 = offset.parse().map_err(|_| "offset expected")?;
+    let mut file = fs::File::open(app_dir().join("termden.apk")).map_err(|e| e.to_string())?;
+    std::io::Seek::seek(&mut file, std::io::SeekFrom::Start(offset)).map_err(|e| e.to_string())?;
+    let mut chunk = Vec::new();
+    file.take(APP_CHUNK)
+        .read_to_end(&mut chunk)
+        .map_err(|e| e.to_string())?;
+    Ok(chunk)
 }
 
 /// One control line from `ALLOWED`; a newline would smuggle a second command.

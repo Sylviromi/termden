@@ -327,6 +327,14 @@ To add one: put its Ghostty theme file name, id and display name in
   `tether-relay` (private, `/mnt/Projects/tether-relay`, deploy with its
   `scripts/deploy.sh`) on rivy-heart:443, shared with Ivy Screen. Change the
   protocol in tether, tag it, then bump the tag here and in `mobile/`.
+- `remote::answer` serves some phone requests itself, off termden's UI thread:
+  `screen|history ... ansi` (tmux `capture-pane -e`), `conversation <h> [n]`
+  (`termden_core::conversation`: Claude transcript tail or opencode's
+  `session_message`, as JSON turns) and `app-info` / `app-chunk <offset>`
+  (the APK `scripts/android.sh` publishes to `state_dir()/app`, with its
+  build number = commit count, ABI and sha256). The phone installs it via
+  `TermdenPlugin.kt` (FileProvider + package installer); Android only accepts
+  it when signed with the same key.
 - The phone app redials a link that died before a send, but never resends a
   line whose reply was lost (it may already have been typed).
 - `cargo run -p termden --example remote_join -- <pairing text> <line>...`

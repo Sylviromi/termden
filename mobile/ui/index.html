@@ -34,6 +34,10 @@
       <button id="unpair" class="icon-button" aria-label="Unpair this phone"><span class="icon">&#xe16f;</span></button>
     </header>
     <p id="home-error" class="error banner" role="alert"></p>
+    <div id="update" class="update" hidden>
+      <span id="update-text"></span>
+      <button id="update-go"><span class="icon">&#xf090;</span>Install</button>
+    </div>
     <div id="workspaces" class="pad"></div>
   </section>
 
@@ -47,8 +51,17 @@
       <button id="fit" class="icon-button" aria-label="Fit to width" aria-pressed="false"><span class="icon">&#xeb8e;</span></button>
       <button id="history" class="icon-button" aria-label="Scrollback" aria-pressed="false"><span class="icon">&#xe889;</span></button>
     </header>
+    <div id="tabs" class="tabs" role="tablist">
+      <button id="tab-chat" role="tab">Chat</button>
+      <button id="tab-term" role="tab">Terminal</button>
+    </div>
     <p id="tile-error" class="error banner" role="alert"></p>
+    <div id="chat" class="chat" aria-live="off"></div>
     <pre id="screen" tabindex="0" aria-live="off"></pre>
+    <section id="ask" class="ask" hidden>
+      <p>Waiting for your answer</p>
+      <pre id="ask-screen"></pre>
+    </section>
     <footer class="controls">
       <div class="keys" role="group" aria-label="Keys">
         <button data-key="escape">Esc</button>
@@ -74,6 +87,7 @@
     <button id="scan-cancel">Cancel</button>
   </section>
 
+  <script src="render.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

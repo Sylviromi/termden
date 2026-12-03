@@ -4,6 +4,7 @@
 //! and the UI all speak the same model.
 
 pub mod config;
+pub mod conversation;
 pub mod layout;
 pub mod model;
 pub mod state;

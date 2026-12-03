@@ -163,6 +163,17 @@ pub fn harness_dir(id: HarnessId) -> PathBuf {
     runtime_dir().join("harness").join(id.raw().to_string())
 }
 
+/// A Claude Code session's transcript: `~/.claude/projects/<encoded cwd>/<id>.jsonl`.
+/// The encoding is not ours to guess, so look for the id.
+pub(crate) fn claude_transcript(session: &str) -> Option<PathBuf> {
+    let file = format!("{session}.jsonl");
+    fs::read_dir(claude_dir()?.join("projects"))
+        .ok()?
+        .flatten()
+        .map(|entry| entry.path().join(&file))
+        .find(|candidate| candidate.is_file())
+}
+
 fn claude_dir() -> Option<PathBuf> {
     if let Ok(dir) = std::env::var("CLAUDE_CONFIG_DIR")
         && !dir.is_empty()
@@ -173,7 +184,7 @@ fn claude_dir() -> Option<PathBuf> {
     Some(Path::new(&home).join(".claude"))
 }
 
-fn opencode_db() -> Option<PathBuf> {
+pub(crate) fn opencode_db() -> Option<PathBuf> {
     let data = match std::env::var("XDG_DATA_HOME") {
         Ok(dir) if !dir.is_empty() => PathBuf::from(dir),
         _ => PathBuf::from(std::env::var("HOME").ok()?).join(".local/share"),
@@ -227,21 +238,14 @@ impl ClaudeLog {
         self.path.is_some()
     }
 
-    /// Where the transcript lives: `~/.claude/projects/<encoded cwd>/<id>.jsonl`
-    /// but the encoding is not ours to guess, so look for the id.
+    /// The transcript, remembered once found.
     fn locate(&mut self) -> Option<PathBuf> {
         if let Some(path) = &self.path
             && path.exists()
         {
             return Some(path.clone());
         }
-        let projects = claude_dir()?.join("projects");
-        let file = format!("{}.jsonl", self.session);
-        self.path = fs::read_dir(&projects)
-            .ok()?
-            .flatten()
-            .map(|entry| entry.path().join(&file))
-            .find(|candidate| candidate.is_file());
+        self.path = claude_transcript(&self.session);
         self.path.clone()
     }
 

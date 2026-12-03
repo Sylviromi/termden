@@ -44,6 +44,13 @@ termdenctl remote revoke <name>   # unpair a phone
 scripts/android.sh          # build the APK into target/android/termden.apk
 ```
 
+Agent tiles open as a chat (your messages, replies, one line per tool call,
+and the screen's end when the agent asks something); every tile also has the
+terminal view in colour. The app updates itself: `scripts/android.sh`
+publishes each build to `~/.local/state/termden/app`, and the app offers it
+and downloads it from your PC over the same encrypted link (install the first
+APK by hand).
+
 The server runs in the background, one per user (`remote.lock`), and termden
 starts it on launch once a phone was ever paired, so the phone stays reachable
 whenever termden runs. `remote stop` / `remote start` control it by hand; its

@@ -198,7 +198,10 @@ async function goHome() {
   tile = null;
   show("home");
   const tick = async () => {
-    if (await refreshState()) renderHome();
+    if (await refreshState()) {
+      renderHome();
+      checkUpdate();
+    }
     if (tile === null && !$("home").hidden) timer = setTimeout(tick, STATE_EVERY);
   };
   await tick();
@@ -206,28 +209,93 @@ async function goHome() {
 
 $("refresh").onclick = goHome;
 
-// Tile: live screen, keys and typing
+// Tile: chat (agents) or the coloured terminal, keys and typing
+
+const CHAT_EVERY = 1200;
+let mode = "term"; // "chat" | "term"
+let lastChat = "";
 
 function renderTileHead() {
   const h = harnessById(tile);
   $("tile-name").textContent = h ? h.name : `#${tile}`;
   $("tile-sub").textContent = h ? [h.status, h.agent_title || h.title].filter(Boolean).join(", ") : "closed";
+  $("tabs").hidden = !h || h.kind === "shell";
 }
 
 function nearBottom(node) {
   return node.scrollHeight - node.scrollTop - node.clientHeight < 40;
 }
 
+function setMode(next) {
+  mode = next;
+  $("chat").hidden = mode !== "chat";
+  $("screen").hidden = $("fit").hidden = $("history").hidden = mode !== "term";
+  $("tab-chat").setAttribute("aria-selected", String(mode === "chat"));
+  $("tab-term").setAttribute("aria-selected", String(mode === "term"));
+  if (mode !== "chat") $("ask").hidden = true;
+  lastChat = "";
+  poll();
+}
+$("tab-chat").onclick = () => setMode("chat");
+$("tab-term").onclick = () => setMode("term");
+
 async function pollScreen() {
   const id = tile;
   const screen = $("screen");
+  const text = await call(showHistory ? `history ${id} 1000 ansi` : `screen ${id} ansi`);
+  if (tile !== id) return;
+  const stick = nearBottom(screen);
+  screen.replaceChildren(ansiNodes(text));
+  if (stick) screen.scrollTop = screen.scrollHeight;
+}
+
+function turnNode(turn) {
+  if (turn.role === "tool") {
+    return el(
+      "div",
+      { className: `tool${turn.error ? " failed" : ""}` },
+      el("span", { className: "tool-name", textContent: turn.tool }),
+      el("span", { className: "tool-text", textContent: turn.text }),
+    );
+  }
+  const node = el("div", { className: `msg ${turn.role}` });
+  if (turn.role === "user") node.textContent = turn.text;
+  else node.append(markdown(turn.text));
+  return node;
+}
+
+async function pollChat() {
+  const id = tile;
+  const h = harnessById(id);
+  const json = await call(`conversation ${id}`);
+  if (tile !== id) return;
+  const chat = $("chat");
+  const key = json + h?.status;
+  if (key !== lastChat) {
+    lastChat = key;
+    const stick = nearBottom(chat);
+    const turns = JSON.parse(json);
+    chat.replaceChildren(
+      ...(turns.length ? turns.map(turnNode) : [el("p", { className: "empty", textContent: "No messages yet." })]),
+      h?.status === "working" ? el("div", { className: "busy", textContent: "Working" }) : null,
+    );
+    if (stick) chat.scrollTop = chat.scrollHeight;
+  }
+  // A question or permission prompt lives only on the terminal: show its end.
+  const asking = h?.status === "needs-input";
+  $("ask").hidden = !asking;
+  if (asking) {
+    const lines = (await call(`screen ${id} ansi`)).split("\n").filter((l) => l.replace(/\x1b\[[0-9;]*m/g, "").trim());
+    $("ask-screen").replaceChildren(ansiNodes(lines.slice(-14).join("\n")));
+  }
+}
+
+async function poll() {
+  const id = tile;
   try {
-    const text = await call(showHistory ? `history ${id} 1000` : `screen ${id}`);
-    if (tile !== id) return;
-    const stick = nearBottom(screen);
-    if (screen.textContent !== text) screen.textContent = text;
-    if (stick) screen.scrollTop = screen.scrollHeight;
-    $("tile-error").textContent = "";
+    if (mode === "chat") await pollChat();
+    else if (!showHistory) await pollScreen();
+    if (tile === id) $("tile-error").textContent = "";
   } catch (e) {
     if (tile === id) $("tile-error").textContent = errText(e);
   }
@@ -239,20 +307,23 @@ function openTile(id) {
   showHistory = false;
   $("history").setAttribute("aria-pressed", "false");
   $("screen").textContent = "";
+  $("chat").textContent = "";
   renderTileHead();
   show("tile");
   history.pushState({ tile: id }, "");
-  let last = 0;
+  const h = harnessById(id);
+  setMode(h && h.kind !== "shell" ? "chat" : "term");
+  let last = Date.now();
   const tick = async () => {
     if (tile !== id) return;
-    if (!showHistory) await pollScreen();
+    await poll();
     if (Date.now() - last > STATE_EVERY) {
       last = Date.now();
       if (await refreshState()) renderTileHead();
     }
-    if (tile === id) timer = setTimeout(tick, SCREEN_EVERY);
+    if (tile === id) timer = setTimeout(tick, mode === "chat" ? CHAT_EVERY : SCREEN_EVERY);
   };
-  tick();
+  timer = setTimeout(tick, mode === "chat" ? CHAT_EVERY : SCREEN_EVERY);
 }
 
 window.addEventListener("popstate", () => {
@@ -264,14 +335,13 @@ $("back").onclick = () => history.back();
 $("history").onclick = async () => {
   showHistory = !showHistory;
   $("history").setAttribute("aria-pressed", String(showHistory));
-  await pollScreen();
+  await pollScreen().catch((e) => ($("tile-error").textContent = errText(e)));
 };
 
-// The keyboard opening shrinks the screen: keep the prompt in view.
-new ResizeObserver(() => {
-  const screen = $("screen");
-  screen.scrollTop = screen.scrollHeight;
-}).observe($("screen"));
+// The keyboard opening shrinks the view: keep the latest lines in view.
+for (const id of ["screen", "chat"]) {
+  new ResizeObserver(() => ($(id).scrollTop = $(id).scrollHeight)).observe($(id));
+}
 
 $("fit").onclick = () => {
   const fit = $("screen").classList.toggle("fit");
@@ -283,7 +353,7 @@ async function act(...lines) {
     for (const line of lines) await call(line);
     showHistory = false;
     $("history").setAttribute("aria-pressed", "false");
-    setTimeout(pollScreen, 120);
+    setTimeout(poll, 150);
   } catch (e) {
     $("tile-error").textContent = errText(e);
   }
@@ -300,6 +370,35 @@ $("say").onsubmit = (event) => {
   const text = $("say-text").value.replace(/[\r\n]+/g, " ");
   $("say-text").value = "";
   act(...(text.trim() ? [`send ${tile} ${text}`] : []), `key ${tile} enter`);
+};
+
+// Updates: the PC offers new builds of this app over the link.
+
+let updateChecked = 0;
+async function checkUpdate() {
+  if (Date.now() - updateChecked < 60000) return;
+  updateChecked = Date.now();
+  try {
+    const build = await invoke("update_available");
+    $("update").hidden = build == null;
+    if (build != null) $("update-text").textContent = `A new version of the app is on your PC (build ${build}).`;
+  } catch {
+    // Offline: try again on a later refresh.
+    updateChecked = 0;
+  }
+}
+
+$("update-go").onclick = async () => {
+  $("update-go").disabled = true;
+  $("update-text").textContent = "Downloading from your PC...";
+  try {
+    await invoke("update");
+    $("update-text").textContent = "Confirm the install in the dialog.";
+  } catch (e) {
+    $("update-text").textContent = `Update failed: ${errText(e)}`;
+  } finally {
+    $("update-go").disabled = false;
+  }
 };
 
 // Start
