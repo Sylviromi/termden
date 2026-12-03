@@ -5,6 +5,14 @@ publishes the section for a tag as its release notes, and the in-app update
 popup shows it: write a `## vX.Y.Z` section before tagging (CI refuses tags
 without one). Keep it to what users notice, one line each.
 
+## v0.10.0
+
+- New: an Android app to follow and drive your agents from anywhere. Pair it once by scanning the QR code from `termdenctl remote pair`; after that termden keeps a background server running so the phone reconnects on its own. Traffic is end-to-end encrypted ([tether](https://github.com/Sylviromi/tether)); the relay in between keeps no state and cannot read it
+- On the phone, agent tiles read as a chat (messages, replies, one line per tool call, and the agent's question when it waits for you); every tile also has the full terminal in colour, with keys and typing
+- Phone notifications while the app is open, also in the background: an agent needs input, finished, failed, or messaged you
+- Agents can message you directly (`termden_send_mail` to `user`): it shows in the activity feed and on your phone
+- The phone app updates itself from the release server
+
 ## v0.9.0
 
 - Better agent-to-agent messages: they carry their full text (no more "you have mail" followed by a lookup), and a sender can mark one `info` (never wakes anyone), `ask` (default) or `urgent` (stop, cancel: interrupts a busy agent)
