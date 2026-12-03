@@ -257,17 +257,32 @@ impl Store {
                     devices: Vec::new(),
                     tokens: Vec::new(),
                 };
-                store.save()?;
-                Ok(store)
+                // `serve` and `pair` may both get here on first use: the first
+                // to link the file wins, the other reads its keys.
+                let tmp = store.write_tmp()?;
+                let linked = fs::hard_link(&tmp, Self::path());
+                let _ = fs::remove_file(&tmp);
+                match linked {
+                    Ok(()) => Ok(store),
+                    Err(e) if e.kind() == ErrorKind::AlreadyExists => Self::load(),
+                    Err(e) => Err(e.to_string()),
+                }
             }
             Err(e) => Err(e.to_string()),
         }
     }
 
-    /// Owner-only: it holds this PC's private keys.
+    /// shortcut: concurrent saves (two phones pairing in the same instant, or
+    /// `pair` during an admit) are last-writer-wins; add a lock file if that bites.
     fn save(&self) -> Result<(), String> {
-        let path = Self::path();
-        let tmp = path.with_extension("json.tmp");
+        let tmp = self.write_tmp()?;
+        fs::rename(&tmp, Self::path()).map_err(|e| e.to_string())
+    }
+
+    /// Owner-only: it holds this PC's private keys. Per-process name, so
+    /// concurrent writers never share a temp file.
+    fn write_tmp(&self) -> Result<PathBuf, String> {
+        let tmp = Self::path().with_extension(format!("json.{}.tmp", std::process::id()));
         let _ = fs::create_dir_all(state_dir());
         let mut file = fs::OpenOptions::new()
             .write(true)
@@ -278,7 +293,7 @@ impl Store {
             .map_err(|e| e.to_string())?;
         let json = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
         file.write_all(json.as_bytes()).map_err(|e| e.to_string())?;
-        fs::rename(&tmp, &path).map_err(|e| e.to_string())
+        Ok(tmp)
     }
 
     fn keys(&self) -> Result<HostKeys, String> {
