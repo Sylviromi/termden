@@ -63,9 +63,8 @@ pub fn conversation(id: HarnessId, kind: HarnessKind, limit: usize) -> Vec<Turn>
             .and_then(|path| tail(&path))
             .map(|text| claude_turns(&text))
             .unwrap_or_default(),
-        HarnessKind::OpenCode => opencode_sessions(id, 0)
-            .last()
-            .map(|s| opencode_turns(s, limit))
+        HarnessKind::OpenCode => latest_opencode(&opencode_sessions(id, 0))
+            .map(|s| opencode_turns(&s, limit))
             .unwrap_or_default(),
         _ => Vec::new(),
     };
@@ -329,6 +328,30 @@ fn claude_turns(jsonl: &str) -> Vec<Turn> {
         !dropped.contains(&(at - 1))
     });
     turns
+}
+
+/// The session used last. Not the newest: an opencode tile often resumes an
+/// older session, and harness ids repeat across termden instances.
+fn latest_opencode(sessions: &[String]) -> Option<String> {
+    use rusqlite::{Connection, OpenFlags};
+
+    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let conn = Connection::open_with_flags(opencode_db()?, flags).ok()?;
+    let _ = conn.busy_timeout(Duration::from_millis(400));
+    sessions
+        .iter()
+        .filter_map(|id| {
+            let updated: i64 = conn
+                .query_row(
+                    "SELECT time_updated FROM session_v2 WHERE id = ?1",
+                    [id],
+                    |row| row.get(0),
+                )
+                .ok()?;
+            Some((updated, id))
+        })
+        .max()
+        .map(|(_, id)| id.clone())
 }
 
 /// opencode keeps each message's content in `session_message.data`: user
