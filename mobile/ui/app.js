@@ -42,19 +42,54 @@ function harnessById(id) {
   return null;
 }
 
-// Themes: local palettes only, cycled by tapping the header button and kept
-// in the webview's storage; the phone never reads the PC's theme (see
-// termdenctl remote's ALLOWED list).
-const THEMES = ["mocha", "everforest", "nord", "latte"];
+// Themes: local palettes only, picked from a popup (so each is seen as a
+// swatch before choosing) and kept in the webview's storage; the phone
+// never reads the PC's theme (see termdenctl remote's ALLOWED list).
+const THEME_INFO = {
+  mocha: { name: "Mocha", swatch: ["#1e1e2e", "#89b4fa", "#a6e3a1", "#f38ba8"] },
+  everforest: { name: "Everforest", swatch: ["#343f44", "#7fbbb3", "#a7c080", "#e67e80"] },
+  nord: { name: "Nord", swatch: ["#3b4252", "#81a1c1", "#a3be8c", "#bf616a"] },
+  latte: { name: "Latte", swatch: ["#eff1f5", "#1e66f5", "#40a02b", "#d20f39"] },
+};
+const THEMES = Object.keys(THEME_INFO);
 function applyTheme(id) {
   document.documentElement.dataset.theme = id === "mocha" ? "" : id;
   localStorage.setItem("theme", id);
 }
-$("theme-cycle").onclick = () => {
-  const cur = localStorage.getItem("theme") || "mocha";
-  applyTheme(THEMES[(THEMES.indexOf(cur) + 1) % THEMES.length]);
-};
 applyTheme(localStorage.getItem("theme") || "mocha");
+
+function openThemePicker() {
+  const cur = localStorage.getItem("theme") || "mocha";
+  $("theme-options").replaceChildren(
+    ...THEMES.map((id) => {
+      const info = THEME_INFO[id];
+      return el(
+        "button",
+        {
+          className: `theme-option${id === cur ? " selected" : ""}`,
+          onclick: () => {
+            applyTheme(id);
+            closeThemePicker();
+          },
+        },
+        el("span", { className: "theme-swatch" }, ...info.swatch.map((c) => el("span", { style: `background:${c}` }))),
+        el("span", { className: "theme-name", textContent: info.name }),
+      );
+    }),
+  );
+  $("theme-picker").hidden = false;
+  history.pushState({ themePicker: true }, "");
+}
+function closeThemePicker() {
+  if ($("theme-picker").hidden) return;
+  $("theme-picker").hidden = true;
+  if (history.state?.themePicker) history.back();
+}
+$("theme-open").onclick = openThemePicker;
+$("theme-close").onclick = closeThemePicker;
+$("theme-picker").onclick = (event) => {
+  if (event.target === $("theme-picker")) closeThemePicker();
+};
 
 // Pairing
 
@@ -431,6 +466,58 @@ function chatNodes(turns, id) {
   return nodes;
 }
 
+// A message just typed shows right away, with a small sending/sent icon
+// under it, instead of waiting out the round trip to the PC in silence. It
+// is dropped once the polled conversation actually contains it.
+let pendingMsg = null; // { text, status: "sending" | "sent" }
+function pendingNode(p) {
+  const node = el("div", { className: "msg user pending" });
+  node.textContent = p.text;
+  node.append(el("span", { className: `pending-status ${p.status}`, textContent: p.status === "sending" ? "Sending" : "Sent" }));
+  return node;
+}
+
+function chatKey(h) {
+  return `${chatEtag}|${h?.status}|${pendingMsg ? `${pendingMsg.text}|${pendingMsg.status}` : ""}`;
+}
+
+function renderChat() {
+  const h = harnessById(tile);
+  lastChat = chatKey(h);
+  if (pendingMsg && chatTurns.some((t) => t.role === "user" && t.text === pendingMsg.text)) pendingMsg = null;
+  const chat = $("chat");
+  const stick = nearBottom(chat);
+  // A queued prompt (typed while the agent was busy) is rendered pinned to
+  // the bottom, in the order it was typed, rather than wherever it fell
+  // chronologically: otherwise it is stranded above everything the agent
+  // does afterward, however long that takes, instead of tracking its real
+  // state (still queued, or gone once it is actually taken up).
+  const turns = chatTurns.filter((t) => !t.queued);
+  const queuedTurns = chatTurns.filter((t) => t.queued);
+  chat.replaceChildren(
+    ...(turns.length || queuedTurns.length || pendingMsg
+      ? chatNodes(turns, tile)
+      : [el("p", { className: "empty", textContent: "No messages yet." })]),
+    ...queuedTurns.map((t) => turnNode(t, tile)),
+    ...(pendingMsg ? [pendingNode(pendingMsg)] : []),
+    ...(h?.status === "working" ? [el("div", { className: "busy", textContent: "Working" })] : []),
+  );
+  // A very long answer is capped with a "Show more" fade; tapping it
+  // removes the cap. Measured before the cap applies (280 matches the
+  // .msg.assistant.clamped max-height in style.css), since a clamped
+  // element's own clientHeight would otherwise never look overflowed.
+  for (const msg of chat.querySelectorAll(".msg.assistant:not(.expanded)")) {
+    if (msg.scrollHeight > 280) {
+      msg.classList.add("clamped");
+      msg.onclick = () => {
+        msg.classList.remove("clamped");
+        msg.classList.add("expanded");
+      };
+    }
+  }
+  if (stick) chat.scrollTop = chat.scrollHeight;
+}
+
 async function pollChat() {
   const id = tile;
   const h = harnessById(id);
@@ -441,31 +528,7 @@ async function pollChat() {
     chatEtag = reply.slice(0, cut);
     chatTurns = JSON.parse(reply.slice(cut + 1));
   }
-  const chat = $("chat");
-  const key = chatEtag + h?.status;
-  if (key !== lastChat) {
-    lastChat = key;
-    const stick = nearBottom(chat);
-    const turns = chatTurns;
-    chat.replaceChildren(
-      ...(turns.length ? chatNodes(turns, id) : [el("p", { className: "empty", textContent: "No messages yet." })]),
-      ...(h?.status === "working" ? [el("div", { className: "busy", textContent: "Working" })] : []),
-    );
-    // A very long answer is capped with a "Show more" fade; tapping it
-    // removes the cap. Measured before the cap applies (280 matches the
-    // .msg.assistant.clamped max-height in style.css), since a clamped
-    // element's own clientHeight would otherwise never look overflowed.
-    for (const msg of chat.querySelectorAll(".msg.assistant:not(.expanded)")) {
-      if (msg.scrollHeight > 280) {
-        msg.classList.add("clamped");
-        msg.onclick = () => {
-          msg.classList.remove("clamped");
-          msg.classList.add("expanded");
-        };
-      }
-    }
-    if (stick) chat.scrollTop = chat.scrollHeight;
-  }
+  if (chatKey(h) !== lastChat) renderChat();
   // A question or permission prompt lives only on the terminal: its choices
   // become buttons. Without numbered choices, Confirm and Cancel stand in.
   // Claude's questions ring no bell: an AskUserQuestion call without an
@@ -544,7 +607,7 @@ function openTile(id) {
   history.pushState({ tile: id }, "");
   const h = harnessById(id);
   setMode(h && h.kind !== "shell" ? "chat" : "term");
-  $("say-status").textContent = "";
+  pendingMsg = null;
   updateSendButton();
   let last = Date.now();
   const tick = async () => {
@@ -647,6 +710,7 @@ lightbox.onpointercancel = lbRelease;
 window.addEventListener("popstate", () => {
   if (scanning) cancelScan();
   else if (!lightbox.hidden) lightbox.hidden = true;
+  else if (!$("theme-picker").hidden) $("theme-picker").hidden = true;
   else if (tile !== null) goHome();
 });
 $("back").onclick = () => history.back();
@@ -693,15 +757,8 @@ $("close-tile").onclick = async () => {
   }
 };
 
-let sentTimer = null;
-function sayStatus(text) {
-  clearTimeout(sentTimer);
-  $("say-status").textContent = text;
-  if (text === "Sent") sentTimer = setTimeout(() => ($("say-status").textContent = ""), 1200);
-}
-
 async function say(interrupt) {
-  const text = $("say-text").value.replace(/[\r\n]+/g, " ");
+  const text = $("say-text").value.replace(/[\r\n]+/g, " ").trim();
   $("say-text").value = "";
   updateSendButton();
   const h = harnessById(tile);
@@ -709,9 +766,24 @@ async function say(interrupt) {
   // while working, since Esc would answer a waiting dialog.
   const stop = interrupt && h?.status === "working" ? (h.kind === "opencode" ? 2 : 1) : 0;
   const esc = Array.from({ length: stop }, () => [`key ${tile} escape`, 150]).flat();
-  sayStatus("Sending…");
-  await act(...esc, ...(stop ? [300] : []), ...(text.trim() ? [`send ${tile} ${text}`] : []), `key ${tile} enter`);
-  sayStatus("Sent");
+  if (text) {
+    pendingMsg = { text, status: "sending" };
+    renderChat();
+  }
+  await act(...esc, ...(stop ? [300] : []), ...(text ? [`send ${tile} ${text}`] : []), `key ${tile} enter`);
+  if (pendingMsg && pendingMsg.text === text) {
+    pendingMsg.status = "sent";
+    renderChat();
+    // A fallback in case the PC never reports this exact text back (it
+    // rarely differs, but should not stay "sent" forever if it does).
+    const mine = pendingMsg;
+    setTimeout(() => {
+      if (pendingMsg === mine) {
+        pendingMsg = null;
+        renderChat();
+      }
+    }, 2000);
+  }
 }
 
 // With no text typed, tapping Send interrupts the agent instead (no
@@ -721,8 +793,7 @@ function interruptOnly() {
   const h = harnessById(tile);
   if (h?.status !== "working") return;
   const esc = Array.from({ length: h.kind === "opencode" ? 2 : 1 }, () => [`key ${tile} escape`, 150]).flat();
-  sayStatus("Sending…");
-  act(...esc).then(() => sayStatus("Sent"));
+  act(...esc);
 }
 
 function updateSendButton() {

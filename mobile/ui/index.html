@@ -30,7 +30,7 @@
   <section id="home" class="screen" hidden>
     <header class="bar">
       <h1 id="host">termden</h1>
-      <button id="theme-cycle" class="icon-button" aria-label="Change theme"><span class="icon">&#xe3b7;</span></button>
+      <button id="theme-open" class="icon-button" aria-label="Change theme"><span class="icon">&#xe3b7;</span></button>
       <button id="refresh" class="icon-button" aria-label="Refresh"><span class="icon">&#xe5d5;</span></button>
       <button id="unpair" class="icon-button" aria-label="Unpair this phone"><span class="icon">&#xe16f;</span></button>
     </header>
@@ -41,6 +41,16 @@
     </div>
     <div id="workspaces" class="pad"></div>
   </section>
+
+  <div id="theme-picker" class="theme-picker" hidden>
+    <div class="theme-picker-card">
+      <div class="theme-picker-head">
+        <h2>Theme</h2>
+        <button id="theme-close" class="icon-button" aria-label="Close"><span class="icon">&#xe5cd;</span></button>
+      </div>
+      <div id="theme-options" class="theme-options"></div>
+    </div>
+  </div>
 
   <section id="tile" class="screen" hidden>
     <header class="bar">
@@ -66,7 +76,6 @@
       <div id="ask-options" class="ask-options"></div>
     </section>
     <footer class="controls">
-      <p id="say-status" class="say-status" aria-live="polite"></p>
       <form id="say" class="say">
         <input id="say-text" placeholder="Type, then send with Enter" autocapitalize="off" autocomplete="off" enterkeyhint="send">
         <button id="say-go" class="icon-button accent" aria-label="Send, hold to interrupt"><span class="icon">&#xe163;</span></button>
