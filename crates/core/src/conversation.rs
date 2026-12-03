@@ -48,6 +48,9 @@ pub struct Turn {
     /// Images (data URLs): pasted into a prompt or returned by a tool.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub images: Vec<String>,
+    /// User turns: typed while the agent works, not handed to it yet.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub queued: bool,
 }
 
 /// The last `limit` turns of the harness's current session (empty for shells
@@ -132,6 +135,7 @@ fn push_text(turns: &mut Vec<Turn>, role: Role, text: &str) {
         error: false,
         detail: None,
         images: Vec::new(),
+        queued: false,
     });
 }
 
@@ -143,6 +147,7 @@ fn push_tool(turns: &mut Vec<Turn>, name: &str, input: &Value, error: bool) {
         error,
         detail: Some(clip(&tool_input(input), MAX_DETAIL)),
         images: Vec::new(),
+        queued: false,
     });
 }
 
@@ -156,6 +161,7 @@ fn push_image(turns: &mut Vec<Turn>, url: Option<String>) {
             error: false,
             detail: None,
             images: vec![url],
+            queued: false,
         });
     }
 }
@@ -204,16 +210,46 @@ fn claude_image(block: &Value) -> Option<String> {
 /// replies, thinking and tool calls as assistant blocks, tool results (text
 /// and images) as user blocks. Redacted thinking is empty and left out.
 /// Subagent lines (`isSidechain`) and injected text (`isMeta`, `<...>`
-/// command wrappers) are left out.
+/// command wrappers) are left out. A prompt typed while Claude works is a
+/// `queue-operation`: `enqueue`, then `remove` (absorbed mid-turn) or
+/// `dequeue` (it becomes the next plain prompt, so its queued copy goes).
 fn claude_turns(jsonl: &str) -> Vec<Turn> {
     let mut turns = Vec::new();
     // tool_use id -> its turn, for the result that answers it.
     let mut calls = std::collections::HashMap::<String, usize>::new();
+    // Queued prompts by turn index, oldest first; dequeued ones are dropped.
+    let mut queue = std::collections::VecDeque::new();
+    let mut dropped = Vec::new();
     for line in jsonl.lines() {
         let Ok(entry) = serde_json::from_str::<Value>(line) else {
             continue;
         };
         if entry["isSidechain"] == true || entry["isMeta"] == true {
+            continue;
+        }
+        if entry["type"] == "queue-operation" {
+            let text = entry["content"].as_str().unwrap_or("");
+            match entry["operation"].as_str() {
+                Some("enqueue") if !text.trim().is_empty() && !text.starts_with('<') => {
+                    queue.push_back(turns.len());
+                    push_text(&mut turns, Role::User, text);
+                    if let Some(turn) = turns.last_mut() {
+                        turn.queued = true;
+                    }
+                }
+                Some(op @ ("remove" | "dequeue")) => {
+                    let text = clip(text.trim(), MAX_TEXT);
+                    let Some(pos) = queue.iter().position(|&at| turns[at].text == text) else {
+                        continue;
+                    };
+                    let at = queue.remove(pos).unwrap_or_default();
+                    match op {
+                        "remove" => turns[at].queued = false,
+                        _ => dropped.push(at),
+                    }
+                }
+                _ => {}
+            }
             continue;
         }
         let content = &entry["message"]["content"];
@@ -287,6 +323,11 @@ fn claude_turns(jsonl: &str) -> Vec<Turn> {
             _ => {}
         }
     }
+    let mut at = 0;
+    turns.retain(|_| {
+        at += 1;
+        !dropped.contains(&(at - 1))
+    });
     turns
 }
 
@@ -398,6 +439,12 @@ mod tests {
             r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"b","content":[{"type":"image","source":{"type":"base64","media_type":"image/png","data":"iVBO"}}]}]}}"#,
             r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"a","is_error":true,"content":"boom"}]}}"#,
             r#"{"type":"assistant","isSidechain":true,"message":{"content":[{"type":"text","text":"subagent"}]}}"#,
+            r#"{"type":"queue-operation","operation":"enqueue","content":"also lint"}"#,
+            r#"{"type":"queue-operation","operation":"remove","content":"also lint","reason":"absorbed_mid_turn"}"#,
+            r#"{"type":"queue-operation","operation":"enqueue","content":"then push"}"#,
+            r#"{"type":"queue-operation","operation":"dequeue","content":"then push"}"#,
+            r#"{"type":"user","message":{"content":"then push"}}"#,
+            r#"{"type":"queue-operation","operation":"enqueue","content":"and tag"}"#,
             r#"not json"#,
         ]
         .join("\n");
@@ -414,8 +461,13 @@ mod tests {
                 (Role::Assistant, "Looking.", None, false),
                 (Role::Tool, "Build", Some("Bash"), true),
                 (Role::Tool, "x.png", Some("Read"), false),
+                (Role::User, "also lint", None, false),
+                (Role::User, "then push", None, false),
+                (Role::User, "and tag", None, false),
             ]
         );
+        let queued: Vec<_> = turns.iter().map(|t| t.queued).collect();
+        assert_eq!(queued[5..], [false, false, true]);
         assert_eq!(
             turns[3].detail.as_deref(),
             Some("command: cargo build\nmore\ndescription: Build\n\nboom")

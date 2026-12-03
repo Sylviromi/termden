@@ -348,6 +348,11 @@ To add one: put its Ghostty theme file name, id and display name in
   (FileProvider + package installer); Android only accepts it when signed with
   the same key. x86_64 (emulator) builds are not uploaded unless
   `TERMDEN_APP_DEST` is set.
+- Chat input: a Claude prompt typed while it works is a `queue-operation`
+  in the transcript (shown as a queued user turn until `remove`d mid-turn or
+  `dequeue`d into a plain prompt). Holding Send offers "Interrupt and send":
+  Esc (twice for opencode, like urgent mail) only while the tile is working,
+  then the text and Enter.
 - The phone app redials a link that died before a send, but never resends a
   line whose reply was lost (it may already have been typed).
 - `cargo run -p termden --example remote_join -- <pairing text> <line>...`

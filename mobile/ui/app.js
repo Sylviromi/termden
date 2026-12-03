@@ -303,6 +303,10 @@ function turnNode(turn, id) {
   if (turn.role === "user") node.textContent = turn.text;
   else node.append(markdown(turn.text));
   node.append(...shots);
+  if (turn.queued) {
+    node.classList.add("queued");
+    node.append(el("span", { className: "queued-label", textContent: "Queued" }));
+  }
   return node;
 }
 
@@ -396,9 +400,12 @@ $("fit").onclick = () => {
   $("fit").setAttribute("aria-pressed", String(fit));
 };
 
+const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
+
+// Control lines in order; a number waits that many ms.
 async function act(...lines) {
   try {
-    for (const line of lines) await call(line);
+    for (const line of lines) typeof line === "number" ? await sleep(line) : await call(line);
     showHistory = false;
     $("history").setAttribute("aria-pressed", "false");
     setTimeout(poll, 150);
@@ -413,11 +420,44 @@ for (const button of document.querySelectorAll(".keys button")) {
   button.onclick = () => act(/^\d$/.test(key) ? `send ${tile} ${key}` : `key ${tile} ${key}`);
 }
 
-$("say").onsubmit = (event) => {
-  event.preventDefault();
+function say(interrupt) {
   const text = $("say-text").value.replace(/[\r\n]+/g, " ");
   $("say-text").value = "";
-  act(...(text.trim() ? [`send ${tile} ${text}`] : []), `key ${tile} enter`);
+  const h = harnessById(tile);
+  // Esc stops the turn (opencode wants it twice), as urgent mail does; only
+  // while working, since Esc would answer a waiting dialog.
+  const stop = interrupt && h?.status === "working" ? (h.kind === "opencode" ? 2 : 1) : 0;
+  const esc = Array.from({ length: stop }, () => [`key ${tile} escape`, 150]).flat();
+  act(...esc, ...(stop ? [300] : []), ...(text.trim() ? [`send ${tile} ${text}`] : []), `key ${tile} enter`);
+}
+
+// Holding Send offers to interrupt the agent first.
+let held = false;
+let holdTimer = null;
+$("say-go").onpointerdown = () => {
+  held = false;
+  holdTimer = setTimeout(() => {
+    held = true;
+    $("send-menu").hidden = false;
+  }, 450);
+};
+$("say-go").onpointerup = $("say-go").onpointercancel = $("say-go").onpointerleave = () => clearTimeout(holdTimer);
+$("say-go").oncontextmenu = (event) => event.preventDefault();
+$("send-interrupt").onclick = () => {
+  $("send-menu").hidden = true;
+  say(true);
+};
+document.addEventListener("pointerdown", (event) => {
+  if (!$("send-menu").contains(event.target) && event.target.closest("#say-go") === null) $("send-menu").hidden = true;
+});
+
+$("say").onsubmit = (event) => {
+  event.preventDefault();
+  if (held) {
+    held = false;
+    return;
+  }
+  say(false);
 };
 
 // Updates: new builds come from the update server (see src-tauri update).

@@ -76,7 +76,10 @@
       </div>
       <form id="say" class="say">
         <input id="say-text" placeholder="Type, then send with Enter" autocapitalize="off" autocomplete="off" enterkeyhint="send">
-        <button class="icon-button accent" aria-label="Send"><span class="icon">&#xe163;</span></button>
+        <button id="say-go" class="icon-button accent" aria-label="Send, hold to interrupt"><span class="icon">&#xe163;</span></button>
+        <div id="send-menu" class="send-menu" hidden>
+          <button type="button" id="send-interrupt">Interrupt and send</button>
+        </div>
       </form>
     </footer>
   </section>
