@@ -5,6 +5,14 @@ publishes the section for a tag as its release notes, and the in-app update
 popup shows it: write a `## vX.Y.Z` section before tagging (CI refuses tags
 without one). Keep it to what users notice, one line each.
 
+## v0.10.1
+
+- The phone chat shows what the agent thought (tap "Thinking") and what each tool call sent and got back (tap the call), plus images: screenshots a tool returned and pictures pasted into a prompt
+- Restarting termden after an update now also restarts the phone server, so it never keeps running old code
+- The phone chat no longer ends with a stray "null"
+- The phone app icon fits round launcher masks
+- `~/.local/state/termden/remote.log` lists what each phone did (typed text by length only), for when something from the phone does not arrive
+
 ## v0.10.0
 
 - New: an Android app to follow and drive your agents from anywhere. Pair it once by scanning the QR code from `termdenctl remote pair`; after that termden keeps a background server running so the phone reconnects on its own. Traffic is end-to-end encrypted ([tether](https://github.com/Sylviromi/tether)); the relay in between keeps no state and cannot read it
