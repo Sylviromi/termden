@@ -18,16 +18,34 @@ use alacritty_terminal::sync::FairMutex;
 use alacritty_terminal::term::test::TermSize;
 use alacritty_terminal::term::{Config as TermConfig, Term, TermMode};
 use alacritty_terminal::tty::{self, Options, Shell};
-use gpui::Keystroke;
 use termden_core::{HarnessId, state::state_dir};
 
+/// Where a session's terminal events go: the window's event loop or the
+/// daemon's channel.
 #[derive(Clone)]
-pub struct Listener(async_channel::Sender<Event>);
+pub struct Listener(Arc<dyn Fn(Event) + Send + Sync>);
+
+impl Listener {
+    pub fn new(on_event: impl Fn(Event) + Send + Sync + 'static) -> Self {
+        Self(Arc::new(on_event))
+    }
+}
 
 impl EventListener for Listener {
     fn send_event(&self, event: Event) {
-        let _ = self.0.try_send(event);
+        (self.0)(event);
     }
+}
+
+/// How a `Session` joins its tmux session.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Attach {
+    /// Create it when missing (the daemon). Its client never sizes the
+    /// window (`ignore-size`): the window's clients do.
+    Own,
+    /// Attach only, never create: a missing session would start a fresh
+    /// agent nobody owns (the window, mirrors).
+    View,
 }
 
 pub struct Session {
@@ -200,6 +218,33 @@ pub fn session_starts() -> std::collections::HashMap<u32, u64> {
     starts
 }
 
+/// The window size of every harness tmux session, keyed by harness id.
+pub fn window_sizes() -> HashMap<u32, (u16, u16)> {
+    let out = std::process::Command::new("tmux")
+        .args([
+            "-L",
+            &tmux_socket(),
+            "list-windows",
+            "-a",
+            "-F",
+            "#{session_name} #{window_width} #{window_height}",
+        ])
+        .output();
+    let Some(out) = out.ok().filter(|out| out.status.success()) else {
+        return HashMap::new();
+    };
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|line| {
+            let mut parts = line.split(' ');
+            let id = parts.next()?.strip_prefix("td-")?.parse().ok()?;
+            let cols = parts.next()?.parse().ok()?;
+            let rows = parts.next()?.parse().ok()?;
+            Some((id, (cols, rows)))
+        })
+        .collect()
+}
+
 impl Session {
     /// The prompt line under the cursor is a `/clear` (or opencode's `/new`).
     pub fn cursor_line_is_clear(&self) -> bool {
@@ -211,17 +256,17 @@ impl Session {
         text.ends_with("/clear") || text.ends_with("/new")
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn spawn(
         id: HarnessId,
         cwd: PathBuf,
         command: Option<&str>,
-        attach_only: bool,
+        attach: Attach,
         cols: u16,
         rows: u16,
         cell: (f32, f32),
-    ) -> io::Result<(Self, async_channel::Receiver<Event>)> {
-        let (tx, rx) = async_channel::unbounded();
-        let listener = Listener(tx);
+        listener: Listener,
+    ) -> io::Result<Self> {
         let term = Term::new(
             TermConfig::default(),
             &TermSize::new(cols as usize, rows as usize),
@@ -248,18 +293,30 @@ impl Session {
         ]
         .map(String::from)
         .to_vec();
-        if attach_only {
-            // Mirrors must never create sessions: a missing one would start a
-            // fresh agent that outlives the mirror.
-            let at = args
-                .iter()
-                .position(|a| a == "new-session")
-                .unwrap_or(args.len());
-            args.truncate(at);
-            args.extend(["attach-session", "-t"].map(String::from));
-            args.push(format!("td-{}", id.raw()));
-        } else {
-            push_session_env(&mut args, id, command);
+        match attach {
+            Attach::View => {
+                let at = args
+                    .iter()
+                    .position(|a| a == "new-session")
+                    .unwrap_or(args.len());
+                args.truncate(at);
+                args.extend(["attach-session", "-t"].map(String::from));
+                args.push(format!("td-{}", id.raw()));
+            }
+            Attach::Own => {
+                let at = args.iter().position(|a| a == "-c").unwrap_or(args.len());
+                // A new session starts at our size until a window attaches.
+                let size = [
+                    "-f",
+                    "ignore-size",
+                    "-x",
+                    &cols.to_string(),
+                    "-y",
+                    &rows.to_string(),
+                ];
+                args.splice(at..at, size.map(String::from));
+                push_session_env(&mut args, id, command);
+            }
         }
 
         let options = Options {
@@ -281,23 +338,20 @@ impl Session {
         let thread = std::thread::spawn(move || drop(handle.join()));
 
         let now = Instant::now();
-        Ok((
-            Self {
-                term,
-                sender,
-                thread: Some(thread),
-                cols,
-                rows,
-                exited: false,
-                last_output: now,
-                last_input: now,
-                last_human: now,
-                draft: 0,
-                attention: false,
-                title: String::new(),
-            },
-            rx,
-        ))
+        Ok(Self {
+            term,
+            sender,
+            thread: Some(thread),
+            cols,
+            rows,
+            exited: false,
+            last_output: now,
+            last_input: now,
+            last_human: now,
+            draft: 0,
+            attention: false,
+            title: String::new(),
+        })
     }
 
     pub fn write(&self, bytes: impl Into<Cow<'static, [u8]>>) {
@@ -509,11 +563,57 @@ pub const MOUSE_DRAG: u8 = 32;
 pub const WHEEL_UP: u8 = 64;
 pub const WHEEL_DOWN: u8 = 65;
 
-/// Translate a GPUI keystroke into the bytes an xterm would send.
+/// A key press: a key name (`enter`, `a`, `f5`) with modifiers, and the text
+/// it types when the keyboard layout says so. The window builds it from GPUI's
+/// keystroke; `parse` reads the names `termdenctl key` takes.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Key {
+    pub key: String,
+    pub key_char: Option<String>,
+    pub modifiers: Modifiers,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Modifiers {
+    pub control: bool,
+    pub alt: bool,
+    pub shift: bool,
+    pub platform: bool,
+}
+
+impl Key {
+    /// `ctrl-c`, `shift-enter`, `alt-b`, `up`: modifiers, then the key.
+    pub fn parse(text: &str) -> Option<Self> {
+        let mut parts: Vec<&str> = text.split('-').collect();
+        let mut key = parts.pop()?.to_string();
+        // `ctrl--` is ctrl and the minus key.
+        if key.is_empty() && parts.last() == Some(&"") {
+            parts.pop();
+            key = "-".into();
+        }
+        let mut modifiers = Modifiers::default();
+        for part in parts {
+            match part {
+                "ctrl" => modifiers.control = true,
+                "alt" => modifiers.alt = true,
+                "shift" => modifiers.shift = true,
+                "cmd" | "super" | "win" => modifiers.platform = true,
+                _ => return None,
+            }
+        }
+        (!key.is_empty()).then_some(Self {
+            key,
+            key_char: None,
+            modifiers,
+        })
+    }
+}
+
+/// Translate a key press into the bytes an xterm would send.
 ///
 /// shortcut: no kitty keyboard protocol and no modified F1-F12; add them when a
 /// harness needs them.
-pub fn key_bytes(key: &Keystroke, app_cursor: bool) -> Option<Vec<u8>> {
+pub fn key_bytes(key: &Key, app_cursor: bool) -> Option<Vec<u8>> {
     let m = &key.modifiers;
     if m.platform {
         return None;
@@ -627,7 +727,7 @@ mod tests {
     use super::*;
 
     fn bytes(text: &str) -> Vec<u8> {
-        key_bytes(&Keystroke::parse(text).unwrap(), false).unwrap()
+        key_bytes(&Key::parse(text).unwrap(), false).unwrap()
     }
 
     #[test]
@@ -642,7 +742,7 @@ mod tests {
         assert_eq!(bytes("alt-right"), b"\x1b[1;3C");
         assert_eq!(bytes("ctrl-shift-delete"), b"\x1b[3;6~");
         assert_eq!(
-            key_bytes(&Keystroke::parse("up").unwrap(), true).unwrap(),
+            key_bytes(&Key::parse("up").unwrap(), true).unwrap(),
             b"\x1bOA"
         );
     }
@@ -713,9 +813,11 @@ mod tests {
     fn reads_the_prompt_line_from_a_real_grid() {
         use alacritty_terminal::vte::ansi::Processor;
 
-        let (tx, _rx) = async_channel::unbounded();
-        let mut term: Term<Listener> =
-            Term::new(TermConfig::default(), &TermSize::new(40, 8), Listener(tx));
+        let mut term: Term<Listener> = Term::new(
+            TermConfig::default(),
+            &TermSize::new(40, 8),
+            Listener::new(|_| {}),
+        );
         let mut parser: Processor = Processor::new();
         let mut feed =
             |term: &mut Term<Listener>, text: &str| parser.advance(term, text.as_bytes());

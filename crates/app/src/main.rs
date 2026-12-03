@@ -4,12 +4,9 @@ mod canvas;
 mod choices;
 mod control;
 mod decorations;
-mod launch;
-mod mail;
 mod mock;
 mod panel;
 mod popup;
-mod pty;
 mod settings;
 mod showcase;
 mod state;
@@ -21,6 +18,9 @@ mod tile;
 mod update;
 mod widgets;
 
+// The terminal sessions are the engine's; the window only attaches to them.
+use termden_engine::pty;
+
 use gpui::{
     App, AppContext, Application, Bounds, WindowBackgroundAppearance, WindowBounds,
     WindowDecorations, WindowOptions, px, size,
@@ -30,6 +30,14 @@ use termden_core::Config;
 fn main() {
     if std::env::args().any(|arg| arg == "--version") {
         println!("termden {}", update::VERSION);
+        return;
+    }
+    // termdend: the window starts it when none runs (`daemon::ensure`).
+    if std::env::args().any(|arg| arg == "--daemon") {
+        if let Err(error) = termden_engine::daemon::run() {
+            eprintln!("termdend: {error}");
+            std::process::exit(1);
+        }
         return;
     }
     let config = Config::load();

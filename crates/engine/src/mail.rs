@@ -4,10 +4,9 @@
 
 use std::time::{Duration, Instant};
 
-use gpui::{Context, Timer};
 use termden_core::{HarnessId, HarnessKind, HarnessStatus, Mail, MailKind};
 
-use crate::state::{Mode, TermdenApp};
+use crate::engine::{Deferred, Engine, Mode};
 
 const KEEP_READ: usize = 100;
 /// How long the human must have been quiet before a nudge may be typed.
@@ -19,7 +18,7 @@ const INLINE_MAX: usize = 500;
 pub const PLUGIN_ALIVE: Duration = Duration::from_secs(6);
 const URGENT_GRACE: Duration = Duration::from_secs(3);
 
-impl TermdenApp {
+impl Engine {
     pub fn send_mail(
         &mut self,
         from: Option<HarnessId>,
@@ -138,7 +137,7 @@ impl TermdenApp {
     /// Type unread mail into agents that are idle (or, for urgent mail, busy
     /// and not reading it through their hook). Shells are skipped (typing there
     /// would run a command).
-    pub fn notify_mail(&mut self, cx: &mut Context<Self>) {
+    pub fn notify_mail(&mut self) {
         if self.mode != Mode::Live {
             return;
         }
@@ -172,7 +171,7 @@ impl TermdenApp {
                 continue;
             }
             if status == HarnessStatus::Idle {
-                self.deliver_mail(id, cx);
+                self.deliver_mail(id);
                 continue;
             }
             // Busy: Claude's hook hands mail over at its next tool call. Only
@@ -187,19 +186,13 @@ impl TermdenApp {
             }
             self.urgent_since.insert(id, Instant::now());
             let presses = if kind == HarnessKind::OpenCode { 2 } else { 1 };
-            cx.spawn(async move |this, cx| {
-                for _ in 0..presses {
-                    let _ = this.update(cx, |this, _| {
-                        if let Some(session) = this.sessions.get_mut(&id) {
-                            session.inject(&b"\x1b"[..]);
-                        }
-                    });
-                    Timer::after(Duration::from_millis(150)).await;
-                }
-                Timer::after(Duration::from_millis(300)).await;
-                let _ = this.update(cx, |this, cx| this.deliver_mail(id, cx));
-            })
-            .detach();
+            for press in 0..presses {
+                self.defer(Duration::from_millis(150 * press), Deferred::Escape(id));
+            }
+            self.defer(
+                Duration::from_millis(150 * presses + 300),
+                Deferred::DeliverMail(id),
+            );
         }
     }
 
@@ -218,7 +211,7 @@ impl TermdenApp {
 
     /// Type the unread mail into the prompt and submit it. Mail is marked read
     /// only here, once it is really typed.
-    fn deliver_mail(&mut self, id: HarnessId, cx: &mut Context<Self>) {
+    pub(crate) fn deliver_mail(&mut self, id: HarnessId) {
         if !self.can_type(id) {
             return;
         }
@@ -232,24 +225,9 @@ impl TermdenApp {
             return;
         };
         session.inject(text.into_bytes());
-        let sent = Instant::now();
         // Separate keystroke so TUIs submit instead of treating it as a paste.
-        cx.spawn(async move |this, cx| {
-            Timer::after(Duration::from_millis(150)).await;
-            let _ = this.update(cx, |this, _| {
-                let Some(session) = this.sessions.get_mut(&id) else {
-                    return;
-                };
-                // The human started typing in the gap: leave the text for
-                // them to see, but do not submit whatever is in the prompt.
-                if session.last_human > sent {
-                    return;
-                }
-                session.inject(&b"\r"[..]);
-                session.draft = 0;
-            });
-        })
-        .detach();
+        let sent = Instant::now();
+        self.defer(Duration::from_millis(150), Deferred::SubmitMail(id, sent));
     }
 }
 

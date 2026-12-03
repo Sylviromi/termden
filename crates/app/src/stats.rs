@@ -179,7 +179,7 @@ impl TermdenApp {
                         .map(|harness| RequestAgent {
                             id: harness.id,
                             kind: harness.kind,
-                            cwd: crate::state::resolve_cwd(&workspace.path, &harness.cwd),
+                            cwd: termden_engine::engine::resolve_cwd(&workspace.path, &harness.cwd),
                         })
                         .collect(),
                 })

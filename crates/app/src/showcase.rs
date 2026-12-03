@@ -9,12 +9,11 @@ use std::path::PathBuf;
 
 use serde_json::Value;
 use termden_core::{HarnessId, ShowItem, Showcase};
+use termden_engine::actions::SHOWCASES_KEPT as KEEP;
 
 use crate::choices::{Reply, content_type, document, esc};
 use crate::state::TermdenApp;
 
-/// Result sets kept (and persisted); older ones drop off.
-const KEEP: usize = 20;
 const MAX_ITEMS: usize = 50;
 
 /// Validate a `show` request: a title and 1-50 existing files by absolute path.
@@ -59,7 +58,8 @@ pub fn parse(body: &Value) -> Result<(String, String, Vec<ShowItem>), String> {
 }
 
 impl TermdenApp {
-    /// Store a result set (`r/<id>/`; `r/` always shows the newest).
+    /// Store a result set (`r/<id>/`; `r/` always shows the newest). The
+    /// engine keeps it with the rest of the state.
     pub fn add_showcase(
         &mut self,
         from: HarnessId,
@@ -67,36 +67,13 @@ impl TermdenApp {
         description: String,
         items: Vec<ShowItem>,
     ) {
-        let id = self.showcases.iter().map(|s| s.id).max().unwrap_or(0) + 1;
-        let from_name = self
-            .harness(from)
-            .map_or("An agent".into(), |(_, h)| h.name.clone());
-        let n = items.len();
-        self.log_harness(
-            from,
-            format!("shared {n} result{}", if n == 1 { "" } else { "s" }),
-        );
-        if let Some(entry) = self.activity.last_mut()
-            && entry.harness == Some(from)
-        {
-            entry.link = Some(format!("r/{id}/"));
-        }
-        crate::state::notify(
-            &from_name,
-            &format!("shared {n} result{}", if n == 1 { "" } else { "s" }),
-        );
-        self.showcases.push(Showcase {
-            id,
-            from,
-            from_name,
-            title,
-            description,
-            time: crate::state::clock(0),
-            items,
+        let body = serde_json::json!({
+            "from": from,
+            "title": title,
+            "description": description,
+            "items": items,
         });
-        let excess = self.showcases.len().saturating_sub(KEEP);
-        self.showcases.drain(..excess);
-        self.save();
+        self.command(&format!("showcase-add {body}"));
     }
 
     /// GET routes under `r/`: the latest set (the stable link), the history,

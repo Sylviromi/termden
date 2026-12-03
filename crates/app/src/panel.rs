@@ -340,7 +340,9 @@ fn section_header(app: &TermdenApp, cx: &mut Context<TermdenApp>) -> AnyElement 
                                 }
                             }
                             Ok(Ok(None)) => {}
-                            _ => this.log("Termden", "Could not open a folder picker".into(), 7),
+                            _ => {
+                                this.command("log 0 Could not open a folder picker");
+                            }
                         }
                         cx.notify();
                     });

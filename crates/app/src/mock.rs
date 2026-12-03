@@ -5,7 +5,7 @@ use termden_core::{
     SubagentId, Workspace, WorkspaceId,
 };
 
-use crate::state::{Activity, TermdenApp};
+use termden_core::Activity;
 
 /// A believable little fleet so the first launch shows every visual state:
 /// working, idle, needs-input, error, unread mail, live subagents.
@@ -232,7 +232,7 @@ pub fn build() -> AppState {
     }
 }
 
-pub fn seed_activity(app: &mut TermdenApp) {
+pub fn seed_activity(activity: &mut Vec<Activity>) {
     let feed = [
         (191, "infra", "tf plan needs review", 3),
         (124, "api", "build check passed", 1),
@@ -241,8 +241,8 @@ pub fn seed_activity(app: &mut TermdenApp) {
         (12, "claude", "spawned explore + tests", 0),
     ];
     for (ago, name, message, accent) in feed {
-        app.activity.push(Activity {
-            time: crate::state::clock(ago),
+        activity.push(Activity {
+            time: termden_engine::engine::clock(ago),
             name: name.into(),
             message: message.into(),
             accent,

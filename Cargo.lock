@@ -5647,6 +5647,7 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "termden-core",
+ "termden-engine",
  "tether-link",
  "wayland-client",
 ]
@@ -5659,6 +5660,17 @@ dependencies = [
  "serde",
  "serde_json",
  "toml 0.8.23",
+]
+
+[[package]]
+name = "termden-engine"
+version = "0.10.1"
+dependencies = [
+ "alacritty_terminal",
+ "libc",
+ "serde",
+ "serde_json",
+ "termden-core",
 ]
 
 [[package]]

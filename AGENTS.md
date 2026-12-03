@@ -9,10 +9,12 @@ point at subfolders). A *harness* is one terminal process running Claude Code,
 opencode, pi, or a plain shell.
 
 **Current state: self-hosting.** Every harness is a live terminal (tmux
-client in a PTY, parsed by `alacritty_terminal`). State persists in
-`$XDG_STATE_HOME/termden/state.json`; the mock fleet is `--demo`. The app
-offers a restart when its binary is rebuilt and exposes a control socket for
-`termdenctl`. No adapters or daemon yet (a future `termdend` would own the sessions).
+client in a PTY, parsed by `alacritty_terminal`). A daemon, `termdend`
+(`termden --daemon`, the same binary), owns the workspaces, harness sessions,
+mail and the control socket, and keeps working with the window closed; the
+window is its client and only arranges tiles and draws. State persists in
+`$XDG_STATE_HOME/termden/state.json`; the mock fleet is `--demo`. The window
+offers a restart when its binary is rebuilt.
 
 ## Working on termden from inside termden
 
@@ -94,11 +96,24 @@ sprites, and tile overflow. Do not ship a visual change without a headless shot.
 Cargo.toml                 workspace, gpui 0.2.2, libc pin
 crates/core/               no GPUI: ids, Harness/Workspace/Subagent, dwindle
                            tree (LayoutNode), Config + ThemeId, stats readers
-crates/app/                package `termden`: GPUI binary `termden` + `termdenctl`
+crates/engine/             no GPUI: termdend
+  engine.rs                Engine: state, headless sessions, statuses, tick
+  actions.rs               workspace/harness CRUD, names, activity feed
+  mail.rs                  mailboxes: send/read, typed delivery, urgent Esc
+  verbs.rs                 the control verbs (`HELP`); window-only ones
+  daemon.rs                socket server, `watch`, forwarding to the window,
+                           `ensure` (start or replace the daemon)
+  pty.rs                   Session: tmux client PTY, alacritty Term, key map
+  launch.rs                per-harness claude/opencode config (MCP + prompt)
+crates/app/                package `termden`: GPUI binary `termden` (also
+                           the daemon, `--daemon`) + `termdenctl`
   main.rs                  Application::new(), borderless WindowOptions
-  state.rs                 TermdenApp, sessions, input, 120ms frame ticker
-  actions.rs               workspace/harness CRUD, persistence, hot reload
-  control.rs               control socket (`termdenctl` commands; `HELP`)
+  state.rs                 TermdenApp: the engine's state as last pushed,
+                           attach-only sessions, input, 120ms frame ticker
+  actions.rs               Backend (daemon socket, or the demo's in-process
+                           engine), commands, apply_state, hot reload
+  control.rs               the window's own socket (`sock.gui`): panes,
+                           theme, settings, updates, results
   stats.rs                 per-workspace token/MCP/uptime cache (background)
                            and the stats screen
   theme.rs                 Catppuccin Mocha + Everforest palettes/fonts
@@ -109,13 +124,10 @@ crates/app/                package `termden`: GPUI binary `termden` + `termdenct
   canvas.rs                canvas_rect, layout_rects (dwindle geometry)
   tile.rs                  tile chrome, drop zones, per-tile status bar
   terminal.rs              live grid renderer + mock ANSI buffers per kind
-  pty.rs                   Session: tmux client PTY, alacritty Term, key map
-  mail.rs                  mailboxes: send/read, idle "you have mail" nudge
   choices.rs               localhost HTTP server (token URL) and `document()`
                            page wrapper in theme colours
   showcase.rs              show_results: view-only gallery pages under `r/`
                            on the same server; files sandboxed (CSP)
-  launch.rs                per-harness claude/opencode config (MCP + prompt)
   update.rs                GitHub release check, header button + popup
                            (notes from CHANGELOG.md, progress, confirm
                            restart); installed copies only.
@@ -172,20 +184,54 @@ assets/config.example.toml  sample config
 - Palette colors live only in `theme.rs`. Do not hardcode hex values in panel,
   canvas or tile code; add a token instead.
 
+### Daemon and window
+
+- The engine (`crates/engine`) owns what exists: workspaces, harnesses,
+  layouts, mail, activity, results. `termdend` runs it and serves the control
+  socket (`$XDG_RUNTIME_DIR/termden/sock`, same one-line protocol), one per
+  socket (flock on `sock.lock`, which holds its pid). The window runs
+  `daemon::ensure` at start: it starts `termden --daemon` when none answers
+  and replaces one whose binary was rebuilt or updated (its `/proc` exe reads
+  `(deleted)`). Killing the daemon leaves tmux and the agents running; the
+  window starts a new one and reconnects within seconds.
+- The window never changes state itself. Every change is a control line
+  (`TermdenApp::command`), after which it takes the engine's state whole
+  (`apply_state`); `watch` streams the state (one JSON line per change) for
+  everything else. Tile arrangement stays the window's job: it edits its copy
+  of the layout and `save()` sends it (`layout <ws> <json>`, plus `focus`).
+  The engine only accepts a layout with the same tiles.
+- Window-only verbs: `layout`, `expand`, `remove-workspace`, `typed`,
+  `showcase-add`. The daemon checks the peer (`SO_PEERCRED`, then
+  `/proc/<pid>/exe` must be the `termden` next to it), so agents with
+  termdenctl still cannot move tiles or remove workspaces.
+- Verbs the engine does not know (stats/activity panes, theme, settings,
+  update, version, reload, show, `window-state`) are forwarded to the
+  window's socket `sock.gui`; with the window closed they answer "the termden
+  window is not open". `state` merges `window-state` in when it can.
+- `--demo` has no daemon: `Backend::Local` runs an engine in the window
+  (mock state, nothing saved, only shells live).
+
 ### Live terminals
 
-- `TermdenApp::sync_sessions` runs at the top of every render: it spawns a
-  `pty::Session` for each visible shell tile and resizes grids from
-  `tile::grid_size`, which mirrors the tile chrome heights. Change chrome
-  heights there too.
-- Each session is `env -u TMUX tmux -L $TERMDEN_TMUX_SOCKET new-session -A
-  -s td-<id>`. Dropping a `Session` detaches only. The headless script sets a
-  throwaway socket and kills that server on exit; keep it that way.
-- PTY events arrive on an async channel per session; `PtyWrite` must be
-  echoed back to the PTY (tmux relies on terminal query replies).
-- `sync_sessions` attaches every harness, not just visible ones (hidden
-  tiles are sized to their own layout), so control commands reach them.
-  Mirror instances only `attach-session`; they must never create sessions.
+- The engine keeps one headless `pty::Session` per harness of every loaded
+  workspace: `tmux new-session -A -s td-<id> -f ignore-size`, so it creates
+  the session when missing but never sizes the window; every 8 ticks it
+  follows the tmux window size (`pty::window_sizes`). Its terminal events
+  give statuses, bells, exits and the draft guard, as the window's did.
+- The window's sessions only attach (`Attach::View`, never create) and size
+  the window. `TermdenApp::sync_sessions` runs at the top of every render: it
+  attaches every harness, not just visible ones (hidden tiles are sized to
+  their own layout), and resizes grids from `tile::grid_size`, which mirrors
+  the tile chrome heights. Change chrome heights there too. An exited client
+  attaches again once its tmux session exists (a harness just added or
+  restarted). Typing reaches the engine's draft guard as `typed <h> <draft>`.
+- Dropping a `Session` detaches only. The headless script sets a throwaway
+  tmux socket and kills that server (and its fresh instance's daemon, pid in
+  `$TMP/app.lock`) on exit; keep it that way.
+- PTY events go to a `pty::Listener` callback; `PtyWrite` must be echoed
+  back to the PTY (tmux relies on terminal query replies).
+- Mirror instances (`termdenctl screenshot`) draw the daemon's state and only
+  attach; they never send commands.
 - New sessions get `TERMDEN_HARNESS`, `TERMDEN_CONTROL_SOCKET` and a `PATH`
   starting with termden's own bin dir.
 - Keys go to the focused harness via the root `FocusHandle`;
@@ -307,10 +353,11 @@ To add one: put its Ghostty theme file name, id and display name in
 ### Phone
 
 - `termdenctl remote serve` is the PC end, run detached by `remote start`
-  (which `pair` and the app's startup call when `remote.json` exists; not in
-  test instances, which set `TERMDEN_CONTROL_SOCKET`). A flock on
+  (which `pair` and the daemon's startup call when `remote.json` exists; not
+  in test instances, which set `TERMDEN_CONTROL_SOCKET`). A flock on
   `remote.lock` keeps one per user; `start` replaces a server whose binary
-  was rebuilt since, so termden's restart brings it up to date. It dials the relay as host under
+  was rebuilt since, so a new daemon brings it up to date. It talks to the
+  daemon, so the phone works with the window closed. It dials the relay as host under
   the code in `state_dir()/remote.json` (0600: host keys, pinned devices,
   pairing tokens), serves each phone on a thread and dials again. Each phone
   message is one control line, checked against `remote::ALLOWED`; the reply
@@ -412,7 +459,7 @@ To add one: put its Ghostty theme file name, id and display name in
   interrupts a busy one with Esc after a 3s grace). Claude
   tiles get unread mail as `additionalContext` from `PostToolUse` and
   `UserPromptSubmit` hooks (`termdenctl mail hook`), mid-turn, no typing. opencode tiles load a
-  per-tile plugin (`assets/opencode-mail`, registered in the tile's
+  per-tile plugin (`crates/engine/assets/opencode-mail`, registered in the tile's
   `OPENCODE_CONFIG`) that polls `mail-pull`, hands mail to the live session
   with `session.prompt` (steer) / `session.interrupt` and only then `mail-ack`s
   it (hooks do the same with `mail-peek`/`mail-ack`, so a failed handover loses
@@ -427,7 +474,8 @@ To add one: put its Ghostty theme file name, id and display name in
   the human's unsent draft must never be merged with typed mail or submitted by it,
   and the activity feed says when mail is being held for that reason.
 - **Control plane:** unix socket at `$XDG_RUNTIME_DIR/termden/sock` (0700, peer
-  credentials checked), JSON-RPC, wrapped by `termdenctl` and an MCP server.
+  credentials checked), served by `termdend`, wrapped by `termdenctl` and an MCP
+  server.
 - **Permissions:** agents may spawn/kill harnesses in their own workspace,
   create workspaces under an allowed root, and message anyone. They may not
   move/resize tiles; destructive workspace deletion needs UI confirmation.
@@ -435,16 +483,15 @@ To add one: put its Ghostty theme file name, id and display name in
 ## Roadmap
 
 1. **Terminal + daemon** — done: `alacritty_terminal` PTY + tmux private
-   server, reattach on restart, for shell tiles. Next: mouse/scroll and
-   selection, spawning harnesses from the `+` button, moving session
-   ownership into `termdend`.
+   server, reattach on restart; `termdend` owns sessions, state and mail.
+   Next: mouse/scroll and selection.
 2. **Adapters** — Claude Code hooks + transcript JSONL; opencode SSE + child
    sessions; subagent tree and unread counts.
 3. **Control plane** — socket, `termdenctl`, MCP, hybrid mailbox: done for
    claude/opencode tiles started by termden (mail persisted in state.json;
    MCP tools `termden_agents|send_mail|read_mail|read_screen|set_tag|set_title|show_results`; tiles already
-   running keep their old config until restarted). Next: move the socket to
-   `termdend`, JSON-RPC, SO_PEERCRED.
+   running keep their old config until restarted). The socket is
+   `termdend`'s, with SO_PEERCRED. Next: JSON-RPC.
 4. **Polish** — command palette, persistence, optional translucent/blurred
    background (`WindowBackgroundAppearance::Blurred` + Hyprland rules).
 

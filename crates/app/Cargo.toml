@@ -28,6 +28,7 @@ bin-dir = "termden/{ bin }{ binary-ext }"
 
 [dependencies]
 termden-core.workspace = true
+termden-engine.workspace = true
 gpui.workspace = true
 # gpui -> zed-async-tar -> xattr 0.2.3 references `libc::ENOATTR`, which libc
 # stopped defining on Linux in 0.2.190. Keep libc pinned until xattr ships a

@@ -109,6 +109,10 @@ APP_PID=""
 cleanup() {
     [ -n "$APP_PID" ] && kill "$APP_PID" 2>/dev/null || true
     [ -n "$WESTON_PID" ] && kill "$WESTON_PID" 2>/dev/null || true
+    # The fresh instance's own termdend (its pid is in the lock beside its socket).
+    if [ -s "$TMP/app.lock" ]; then
+        kill "$(cat "$TMP/app.lock")" 2>/dev/null || true
+    fi
     if [ "$OWN_TMUX" = 1 ]; then
         tmux -L "$TERMDEN_TMUX_SOCKET" kill-server 2>/dev/null || true
     fi

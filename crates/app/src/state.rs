@@ -10,17 +10,16 @@ use gpui::{
     prelude::*, px,
 };
 use termden_core::{
-    AppState, Config, DropZone, Harness, HarnessId, HarnessKind, HarnessStatus, LayoutNode,
-    Workspace, WorkspaceId,
+    AppState, Config, DropZone, Harness, HarnessId, HarnessKind, LayoutNode, Workspace, WorkspaceId,
 };
+use termden_engine::{Engine, Mode as EngineMode};
 
-use crate::actions;
+use crate::actions::Backend;
 use crate::canvas::{self, TRect};
 use crate::control;
-use crate::launch;
 use crate::mock;
 use crate::panel;
-use crate::pty::{self, Session};
+use crate::pty::{self, Attach, Listener, Session};
 use crate::theme::Theme;
 use crate::tile;
 use crate::widgets::{dot, hspacer, kind_badge};
@@ -44,18 +43,22 @@ pub enum Mode {
     Mirror,
 }
 
-/// Local "HH:MM", `ago` seconds in the past.
-pub fn clock(ago: u64) -> String {
-    // SAFETY: localtime_r only writes into the zeroed tm we pass.
-    unsafe {
-        let t = libc::time(std::ptr::null_mut()) - ago as libc::time_t;
-        let mut tm: libc::tm = std::mem::zeroed();
-        libc::localtime_r(&t, &mut tm);
-        format!("{:02}:{:02}", tm.tm_hour, tm.tm_min)
+pub use termden_core::Activity;
+
+/// GPUI's keystroke as the engine's key (`pty::key_bytes` takes that).
+pub fn key_of(keystroke: &gpui::Keystroke) -> pty::Key {
+    let m = &keystroke.modifiers;
+    pty::Key {
+        key: keystroke.key.clone(),
+        key_char: keystroke.key_char.clone(),
+        modifiers: pty::Modifiers {
+            control: m.control,
+            alt: m.alt,
+            shift: m.shift,
+            platform: m.platform,
+        },
     }
 }
-
-pub use termden_core::Activity;
 
 pub struct TermdenApp {
     pub mode: Mode,
@@ -66,22 +69,19 @@ pub struct TermdenApp {
     pub active: WorkspaceId,
     pub focused: Option<HarnessId>,
     pub mail: Vec<termden_core::Mail>,
-    /// Unread count each harness was last nudged about.
-    pub mail_notified: HashMap<HarnessId, u16>,
-    pub urgent_since: HashMap<HarnessId, Instant>,
-    pub mail_plugin: HashMap<HarnessId, Instant>,
-    pub plugin_busy: HashMap<HarnessId, bool>,
+    /// Where workspace and harness changes go (`actions.rs`).
+    pub backend: Backend,
+    /// When the engine last heard that the user typed into a tile, and the
+    /// draft size it was told.
+    pub typed_at: HashMap<HarnessId, (Instant, u32)>,
     pub drag: Option<DragState>,
     pub drop_target: Option<(HarnessId, DropZone)>,
     /// Bumped on a timer; drives spinners and the cursor blink.
     pub tick: u64,
     /// Something visible changed since the last frame (terminal output, a
     /// status); the tick only redraws when this is set or something animates.
-    redraw: bool,
+    pub(crate) redraw: bool,
     last_event_draw: Instant,
-    /// Last time each workspace was active or had terminal traffic; idle
-    /// agent-less ones unload (`unload_idle`).
-    pub busy_at: HashMap<WorkspaceId, Instant>,
     /// A title bar is wanted but the desktop draws none (GNOME): show our own
     /// window buttons, and resize edges unless tiled or maximized.
     /// `Some(maximized)`; updated every render.
@@ -90,8 +90,11 @@ pub struct TermdenApp {
     pub tiled: bool,
     /// The window manager can draw a title bar (`decorations.rs`).
     pub server_decorations: bool,
-    /// Live terminals, keyed by harness. tmux owns the processes.
+    /// The window's tmux clients, keyed by harness: they draw and take keys.
+    /// The engine owns the sessions; these only attach.
     pub sessions: HashMap<HarnessId, Session>,
+    /// When an exited client last tried to attach again.
+    reattach_at: Instant,
     /// Keyboard focus for the whole window; keys go to the focused harness.
     pub focus: FocusHandle,
     pub activity: Vec<Activity>,
@@ -159,20 +162,35 @@ pub struct TermdenApp {
     scroll_lines: f32,
     /// Our own binary and its mtime at startup, for reload-on-rebuild.
     pub(crate) exe: Option<(PathBuf, SystemTime)>,
-    pub started: Instant,
 }
 
 impl TermdenApp {
     pub fn new(config: Config, mode: Mode, cx: &mut Context<Self>) -> Self {
         let theme = Theme::for_id(&config.theme.0, &config);
 
-        let mut state = match mode {
-            Mode::Demo => mock::build(),
-            Mode::Live | Mode::Mirror => AppState::load().unwrap_or_else(actions::first_run),
+        let (backend, state) = match mode {
+            Mode::Demo => {
+                let mut state = mock::build();
+                mock::seed_activity(&mut state.activity);
+                let engine = Engine::new(EngineMode::Demo, state);
+                let state = engine.snapshot();
+                (Backend::Local(Box::new(engine)), state)
+            }
+            Mode::Live | Mode::Mirror => {
+                if mode == Mode::Live
+                    && let Err(error) = termden_engine::daemon::ensure()
+                {
+                    eprintln!("termden: {error}");
+                }
+                let mut backend = Backend::Daemon;
+                // Without a daemon, a mirror still draws the saved state.
+                let state = backend
+                    .snapshot()
+                    .or_else(AppState::load)
+                    .unwrap_or_default();
+                (backend, state)
+            }
         };
-        if mode == Mode::Live {
-            actions::ensure_home(&mut state);
-        }
         let active = state
             .active
             .filter(|id| state.workspaces.iter().any(|w| w.id == *id))
@@ -194,27 +212,9 @@ impl TermdenApp {
             control::listen(cx);
             crate::choices::listen(cx);
             Self::watch_updates(cx);
-            // Paired phones reconnect on their own: keep their server up
-            // (`remote start` is a no-op when it runs, and replaces one from an
-            // older build). Not for test instances.
-            let paired = termden_core::state::state_dir()
-                .join("remote.json")
-                .exists();
-            if paired && std::env::var_os("TERMDEN_CONTROL_SOCKET").is_none() {
-                let ctl = crate::pty::bin_dir().map(|dir| dir.join("termdenctl"));
-                let child = ctl.and_then(|ctl| {
-                    std::process::Command::new(ctl)
-                        .args(["remote", "start"])
-                        .stdin(std::process::Stdio::null())
-                        .stdout(std::process::Stdio::null())
-                        .stderr(std::process::Stdio::null())
-                        .spawn()
-                        .ok()
-                });
-                if let Some(mut child) = child {
-                    std::thread::spawn(move || child.wait());
-                }
-            }
+        }
+        if mode != Mode::Demo {
+            Self::watch_engine(mode, cx);
         }
         crate::stats::watch(cx);
 
@@ -237,20 +237,18 @@ impl TermdenApp {
             active,
             focused: state.focused,
             mail: state.mail,
-            mail_notified: HashMap::new(),
-            urgent_since: HashMap::new(),
-            mail_plugin: HashMap::new(),
-            plugin_busy: HashMap::new(),
+            backend,
+            typed_at: HashMap::new(),
             drag: None,
             drop_target: None,
             tick: 0,
             redraw: true,
             last_event_draw: Instant::now(),
-            busy_at: HashMap::new(),
             own_chrome: None,
             tiled: false,
             server_decorations: true,
             sessions: HashMap::new(),
+            reattach_at: Instant::now(),
             focus: cx.focus_handle(),
             activity: state.activity,
             activity_scroll: ScrollHandle::new(),
@@ -290,22 +288,52 @@ impl TermdenApp {
             stats_scroll: ScrollHandle::new(),
             scroll_lines: 0.0,
             exe,
-            started: Instant::now(),
         };
         if mode == Mode::Demo {
             app.set_screen(HarnessId::STATS, true);
-            mock::seed_activity(&mut app);
-        } else {
-            let verb = if std::env::var_os("TERMDEN_RELOADED").is_some() {
-                "updated"
-            } else {
-                "started"
-            };
-            app.activity.retain(|e| e.name != "Termden");
-            app.drop_placeholder_joins();
-            app.log("Termden", verb.into(), 0);
         }
         app
+    }
+
+    /// The daemon's state as it changes: one JSON line per change on a
+    /// `watch` connection. When the daemon goes away (a new build replaced
+    /// it), start one again and reconnect.
+    fn watch_engine(mode: Mode, cx: &mut Context<Self>) {
+        let (tx, rx) = async_channel::unbounded::<AppState>();
+        std::thread::spawn(move || {
+            use std::io::{BufRead, BufReader, Write};
+            loop {
+                if let Ok(mut stream) =
+                    std::os::unix::net::UnixStream::connect(termden_core::state::control_socket())
+                    && writeln!(stream, "watch").is_ok()
+                {
+                    for line in BufReader::new(stream).lines() {
+                        let Ok(line) = line else { break };
+                        if let Ok(state) = serde_json::from_str(&line)
+                            && tx.send_blocking(state).is_err()
+                        {
+                            return;
+                        }
+                    }
+                }
+                std::thread::sleep(Duration::from_secs(1));
+                if mode == Mode::Live {
+                    let _ = termden_engine::daemon::ensure();
+                }
+            }
+        });
+        cx.spawn(async move |this, cx| {
+            while let Ok(state) = rx.recv().await {
+                let alive = this.update(cx, |this, cx| {
+                    this.apply_state(state);
+                    cx.notify();
+                });
+                if alive.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
     }
 
     /// Record window size and cell metrics; only a render has a `Window`.
@@ -434,6 +462,17 @@ impl TermdenApp {
         }
         let cell = self.cell;
         self.tile_rects = self.visible_tiles(self.active);
+        // A client attached before tmux had the session (a harness just
+        // added), or whose harness was restarted: attach again once the
+        // session is there.
+        if self.sessions.values().any(|s| s.exited)
+            && self.reattach_at.elapsed() >= Duration::from_secs(2)
+        {
+            self.reattach_at = Instant::now();
+            let running = pty::session_starts();
+            self.sessions
+                .retain(|id, s| !s.exited || !running.contains_key(&id.raw()));
+        }
 
         // Hidden tiles (other workspaces, behind a zoom) stay attached and
         // sized to their own layout so `screen`/`send` work on them too. The
@@ -464,33 +503,16 @@ impl TermdenApp {
             let Some((workspace, harness)) = self.harness(id) else {
                 continue;
             };
-            let live = self.mode != Mode::Demo || harness.kind == HarnessKind::Shell;
-            if !live || harness.status == HarnessStatus::Error {
+            if self.mode == Mode::Demo && harness.kind != HarnessKind::Shell {
                 continue;
             }
-
-            let cwd = resolve_cwd(&workspace.path, &harness.cwd);
-            let command = match harness.kind {
-                HarnessKind::Shell => None,
-                kind if self.mode == Mode::Mirror => Some(kind.default_command().to_string()),
-                kind => Some(launch::command(
-                    id,
-                    &harness.name,
-                    kind,
-                    workspace.home,
-                    launch::memory_project(&workspace.path, workspace.home).as_deref(),
-                )),
-            };
-            match Session::spawn(
-                id,
-                cwd,
-                command.as_deref(),
-                self.mode == Mode::Mirror,
-                cols,
-                rows,
-                cell,
-            ) {
-                Ok((session, events)) => {
+            let cwd = termden_engine::engine::resolve_cwd(&workspace.path, &harness.cwd);
+            let (tx, events) = async_channel::unbounded();
+            let listener = Listener::new(move |event| {
+                let _ = tx.try_send(event);
+            });
+            match Session::spawn(id, cwd, None, Attach::View, cols, rows, cell, listener) {
+                Ok(session) => {
                     self.sessions.insert(id, session);
                     cx.spawn(async move |this, cx| {
                         while let Ok(event) = events.recv().await {
@@ -505,9 +527,7 @@ impl TermdenApp {
                     .detach();
                 }
                 Err(error) => {
-                    eprintln!("termden: could not start harness {}: {error}", id.raw());
-                    self.set_status(id, HarnessStatus::Error);
-                    self.log_harness(id, "could not start".into());
+                    eprintln!("termden: could not attach to harness {}: {error}", id.raw());
                 }
             }
         }
@@ -524,7 +544,6 @@ impl TermdenApp {
                 cx.notify();
             }
         }
-        let focused = self.focused == Some(id);
         let Some(session) = self.sessions.get_mut(&id) else {
             return;
         };
@@ -536,68 +555,10 @@ impl TermdenApp {
             TermEvent::ClipboardStore(_, text) => {
                 cx.write_to_clipboard(ClipboardItem::new_string(text));
             }
-            TermEvent::Bell if !focused && !session.attention => {
-                session.attention = true;
-                self.log_harness(id, "needs your attention".into());
-            }
-            TermEvent::ChildExit(status) => {
-                session.exited = true;
-                let failed = !status.success();
-                self.set_status(
-                    id,
-                    if failed {
-                        HarnessStatus::Error
-                    } else {
-                        HarnessStatus::Idle
-                    },
-                );
-                let message = if failed {
-                    "stopped unexpectedly"
-                } else {
-                    "finished"
-                };
-                self.log_harness(id, message.into());
-            }
+            // Statuses, bells and exits are the engine's to report; this
+            // client only stops drawing.
+            TermEvent::ChildExit(_) => session.exited = true,
             _ => {}
-        }
-    }
-
-    /// Derive harness status from session activity until adapters report it.
-    fn refresh_statuses(&mut self) {
-        let mut updates = Vec::new();
-        for (id, session) in &self.sessions {
-            if session.exited {
-                continue;
-            }
-            let quiet_typing = session
-                .last_output
-                .saturating_duration_since(session.last_input)
-                > Duration::from_millis(300);
-            let plugin_busy = self
-                .mail_plugin
-                .get(id)
-                .filter(|seen| seen.elapsed() < crate::mail::PLUGIN_ALIVE)
-                .and_then(|_| self.plugin_busy.get(id));
-            let status = if session.attention {
-                HarnessStatus::NeedsInput
-            } else if let Some(busy) = plugin_busy {
-                if *busy {
-                    HarnessStatus::Working
-                } else {
-                    HarnessStatus::Idle
-                }
-            } else if session.last_output.elapsed() < Duration::from_millis(1500) && quiet_typing {
-                HarnessStatus::Working
-            } else {
-                HarnessStatus::Idle
-            };
-            updates.push((*id, status));
-        }
-        for (id, status) in updates {
-            if self.harness(id).is_some_and(|(_, h)| h.status != status) {
-                self.set_status(id, status);
-                self.redraw = true;
-            }
         }
     }
 
@@ -706,13 +667,16 @@ impl TermdenApp {
             return false;
         }
         let app_cursor = session.term.lock().mode().contains(TermMode::APP_CURSOR);
-        let Some(bytes) = pty::key_bytes(keystroke, app_cursor) else {
+        let Some(bytes) = pty::key_bytes(&key_of(keystroke), app_cursor) else {
             return false;
         };
         let clearing = keystroke.key == "enter" && !m.modified() && session.cursor_line_is_clear();
         session.input(bytes);
-        if clearing && let Some(id) = self.focused {
-            self.reset_identity(id);
+        if let Some(id) = self.focused {
+            self.note_typed(id);
+            if clearing {
+                self.reset_identity(id);
+            }
         }
         true
     }
@@ -855,57 +819,8 @@ impl TermdenApp {
         }
     }
 
-    pub fn set_status(&mut self, id: HarnessId, status: HarnessStatus) {
-        let mut first_work = false;
-        let mut unannounced = false;
-        let mut changed = false;
-        if let Some(harness) = self
-            .workspaces
-            .iter_mut()
-            .find_map(|workspace| workspace.harness_mut(id))
-        {
-            changed = harness.status != status;
-            harness.status = status;
-            unannounced = status == HarnessStatus::Working
-                && harness.kind != HarnessKind::Shell
-                && !harness.announced;
-            if status == HarnessStatus::Working
-                && harness.kind != HarnessKind::Shell
-                // Startup output is not work: wait until the agent has said
-                // who it is (or was named) before reporting its first turn.
-                && harness.announced
-                && !harness.started
-            {
-                harness.started = true;
-                first_work = true;
-            }
-        }
-        if first_work {
-            self.log_harness(id, "started working".into());
-        }
-        // Names are assigned at creation; the first sign of work is arrival.
-        if unannounced {
-            self.announce_name(id);
-        }
-        // Agents already waiting when termden starts are not news.
-        if status == HarnessStatus::NeedsInput
-            && changed
-            && self.started.elapsed() > Duration::from_secs(15)
-            && let Some((_, harness)) = self.harness(id)
-            && harness.kind != HarnessKind::Shell
-        {
-            notify(&harness.name, "needs your input");
-        }
-    }
-
     pub fn workspace(&self, id: WorkspaceId) -> Option<&Workspace> {
         self.workspaces.iter().find(|workspace| workspace.id == id)
-    }
-
-    pub fn workspace_mut(&mut self, id: WorkspaceId) -> Option<&mut Workspace> {
-        self.workspaces
-            .iter_mut()
-            .find(|workspace| workspace.id == id)
     }
 
     pub fn harness(&self, id: HarnessId) -> Option<(&Workspace, &Harness)> {
@@ -970,54 +885,14 @@ impl TermdenApp {
     }
 
     pub fn activate_workspace(&mut self, id: WorkspaceId) {
-        self.active = id;
-        if let Some(workspace) = self.workspace_mut(id) {
-            workspace.expanded = true;
-            workspace.unloaded = false;
-        }
-
-        let focused_in_workspace = self
-            .focused
-            .and_then(|focused| self.workspace(id).and_then(|ws| ws.harness(focused)))
-            .is_some();
-        if !focused_in_workspace {
-            self.focused = self.layouts.get(&id).and_then(|layout| layout.first_leaf());
-        }
-        self.clear_attention();
-        self.save();
-    }
-
-    pub fn toggle_workspace(&mut self, id: WorkspaceId) {
-        if let Some(workspace) = self.workspace_mut(id) {
-            workspace.expanded = !workspace.expanded;
-        }
-        self.save();
+        self.command(&format!("activate {}", id.raw()));
     }
 
     pub fn focus_harness(&mut self, id: HarnessId) {
-        if id.is_screen() {
-            self.focused = Some(id);
-            return;
+        if self.zoomed.is_some() && !id.is_screen() {
+            self.zoomed = Some(id);
         }
-        let workspace_id = self.harness(id).map(|(workspace, _)| workspace.id);
-        if let Some(workspace_id) = workspace_id {
-            self.active = workspace_id;
-            if let Some(workspace) = self.workspace_mut(workspace_id) {
-                workspace.expanded = true;
-            }
-            self.focused = Some(id);
-            if self.zoomed.is_some() {
-                self.zoomed = Some(id);
-            }
-            self.clear_attention();
-            self.save();
-        }
-    }
-
-    fn clear_attention(&mut self) {
-        if let Some(session) = self.focused.and_then(|id| self.sessions.get_mut(&id)) {
-            session.attention = false;
-        }
+        self.command(&format!("focus {}", id.raw()));
     }
 
     pub fn set_font_size(&mut self, size: f32) {
@@ -1368,11 +1243,16 @@ impl TermdenApp {
     fn on_tick(&mut self, cx: &mut Context<Self>) {
         self.tick = self.tick.wrapping_add(1);
         self.sync_sessions(cx);
-        self.refresh_statuses();
-        self.notify_mail(cx);
+        // The demo's engine runs here; the real one in termdend.
+        if let Backend::Local(engine) = &mut self.backend {
+            let before = engine.version;
+            engine.on_tick();
+            if engine.version != before {
+                self.refresh_state();
+            }
+        }
         if self.tick % 8 == 0 {
             self.check_rebuilt();
-            self.unload_idle();
         }
         // A full redraw lays out the whole window; skip it when nothing moves.
         let animating = self.mode == Mode::Demo
@@ -1546,37 +1426,4 @@ impl TermdenApp {
             .children(ghost)
             .into_any_element()
     }
-}
-
-/// Workspace path joined with the harness cwd, `~` expanded. Falls back to
-/// `$HOME` when the folder does not exist (the mock fleet points at some).
-pub fn resolve_cwd(root: &str, cwd: &str) -> PathBuf {
-    let home = PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| "/".into()));
-    let root = match root.strip_prefix("~") {
-        Some(rest) => home.join(rest.trim_start_matches('/')),
-        None => PathBuf::from(root),
-    };
-    let path = root.join(cwd);
-    if path.is_dir() { path } else { home }
-}
-
-/// Desktop notification for things that happen while the window is not in
-/// front; silently nothing where `notify-send` is missing.
-pub fn notify(who: &str, what: &str) {
-    let _ = std::process::Command::new("notify-send")
-        .args([
-            "-a",
-            "termden",
-            "-i",
-            "termden",
-            "-h",
-            "string:desktop-entry:termden",
-            "--",
-            who,
-            what,
-        ])
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn();
 }

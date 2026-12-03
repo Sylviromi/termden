@@ -1,0 +1,16 @@
+[package]
+name = "termden-engine"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "termden's state, sessions and mail without a window: the core of termdend"
+
+[dependencies]
+termden-core.workspace = true
+alacritty_terminal = "0.26"
+# Same pin as the app (see crates/app/Cargo.toml).
+libc = "=0.2.189"
+serde_json = "1"
+serde.workspace = true
