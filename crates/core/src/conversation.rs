@@ -334,6 +334,47 @@ fn claude_turns(jsonl: &str) -> Vec<Turn> {
     turns
 }
 
+/// An opencode tile's model (`provider/model`, from its last reply) and the
+/// models used most recently across opencode, newest first, at most `max`.
+pub fn opencode_models(id: HarnessId, max: usize) -> (Option<String>, Vec<String>) {
+    use rusqlite::{Connection, OpenFlags};
+
+    let Some(db) = opencode_db() else {
+        return (None, Vec::new());
+    };
+    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let Ok(conn) = Connection::open_with_flags(db, flags) else {
+        return (None, Vec::new());
+    };
+    let _ = conn.busy_timeout(Duration::from_millis(400));
+    let model =
+        "json_extract(data, '$.model.providerID') || '/' || json_extract(data, '$.model.id')";
+    let current = latest_opencode(&opencode_sessions(id, 0)).and_then(|session| {
+        conn.query_row(
+            &format!(
+                "SELECT {model} FROM session_message WHERE session_id = ?1 \
+                 AND type = 'assistant' ORDER BY seq DESC LIMIT 1"
+            ),
+            [session],
+            |row| row.get::<_, String>(0),
+        )
+        .ok()
+    });
+    let mut recent: Vec<String> = Vec::new();
+    if let Ok(mut stmt) = conn.prepare(&format!(
+        "SELECT {model} FROM session_message WHERE type = 'assistant' \
+         ORDER BY time_created DESC LIMIT 400"
+    )) && let Ok(rows) = stmt.query_map([], |row| row.get::<_, String>(0))
+    {
+        for model in rows.flatten() {
+            if recent.len() < max && !recent.contains(&model) {
+                recent.push(model);
+            }
+        }
+    }
+    (current, recent)
+}
+
 /// The session used last. Not the newest: an opencode tile often resumes an
 /// older session, and harness ids repeat across termden instances.
 fn latest_opencode(sessions: &[String]) -> Option<String> {

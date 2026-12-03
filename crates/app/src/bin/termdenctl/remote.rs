@@ -21,6 +21,7 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
+use termden_core::HarnessKind;
 use termden_core::state::state_dir;
 use tether_link::relay::{self, Role};
 use tether_link::{Client, Endpoint, HostKeys, Identity, SignedPreKey};
@@ -47,6 +48,8 @@ const ALLOWED: &[&str] = &[
     // Served by `answer` itself:
     "conversation",
     "image",
+    "models",
+    "model",
 ];
 const MAX_FRAME: usize = 1 << 20;
 const TOKEN_LIFETIME: u64 = 10 * 60;
@@ -482,6 +485,8 @@ fn answer(line: &str) -> Vec<u8> {
         ["conversation", h, n] => Some(conversation(h, Some(n), None)),
         ["conversation", h, n, etag] => Some(conversation(h, Some(n), Some(etag))),
         ["image", h, key] => Some(image(h, key)),
+        ["models", h] => Some(models(h)),
+        ["model", h, choice] => Some(switch_model(h, choice)),
         _ => None,
     };
     local
@@ -552,21 +557,116 @@ fn hash(text: &str) -> String {
     format!("{:016x}", hasher.finish())
 }
 
-fn turns(
-    harness: &str,
-    limit: Option<&str>,
-) -> Result<Vec<termden_core::conversation::Turn>, String> {
+/// A harness's id, kind and status, from the daemon's state.
+fn harness_info(harness: &str) -> Result<(u32, HarnessKind, String), String> {
     let id: u32 = harness.parse().map_err(|_| "harness id expected")?;
     let state: serde_json::Value =
         serde_json::from_str(&crate::request("state")?).map_err(|e| e.to_string())?;
-    let kind = state["workspaces"]
+    let h = state["workspaces"]
         .as_array()
         .into_iter()
         .flatten()
         .flat_map(|ws| ws["harnesses"].as_array().into_iter().flatten())
         .find(|h| h["id"] == id)
-        .and_then(|h| serde_json::from_value(h["kind"].clone()).ok())
         .ok_or("unknown harness")?;
+    let kind = serde_json::from_value(h["kind"].clone()).map_err(|e| e.to_string())?;
+    Ok((id, kind, h["status"].as_str().unwrap_or("").to_string()))
+}
+
+const CLAUDE_MODELS: [(&str, &str); 3] =
+    [("opus", "Opus"), ("sonnet", "Sonnet"), ("haiku", "Haiku")];
+
+/// opencode's model catalogue (models.dev, cached by opencode): the display
+/// names its model picker filters on, for `provider/model`.
+fn opencode_names(model: &str) -> Option<(String, String)> {
+    let (provider, id) = model.split_once('/')?;
+    let cache = std::env::var_os("XDG_CACHE_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache")))?;
+    let text = fs::read_to_string(cache.join("opencode/models.json")).ok()?;
+    let catalogue: serde_json::Value = serde_json::from_str(&text).ok()?;
+    let provider = &catalogue[provider];
+    Some((
+        provider["models"][id]["name"].as_str()?.to_string(),
+        provider["name"].as_str()?.to_string(),
+    ))
+}
+
+/// The model a tile runs and the ones it can switch to, as JSON
+/// `{current, options: [{id, label, detail}]}`.
+fn models(harness: &str) -> Result<String, String> {
+    let (id, kind, _) = harness_info(harness)?;
+    let (current, options) = match kind {
+        HarnessKind::ClaudeCode => {
+            let status =
+                termden_core::state::runtime_dir().join(format!("harness/{id}/status.json"));
+            let current = fs::read_to_string(status)
+                .ok()
+                .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+                .and_then(|s| s["model"]["display_name"].as_str().map(str::to_string));
+            let options: Vec<_> = CLAUDE_MODELS
+                .iter()
+                .map(|(id, label)| serde_json::json!({ "id": id, "label": label }))
+                .collect();
+            (current, options)
+        }
+        HarnessKind::OpenCode => {
+            let (current, recent) =
+                termden_core::conversation::opencode_models(termden_core::HarnessId::new(id), 8);
+            let current = current.map(|m| opencode_names(&m).map_or(m, |(name, _)| name));
+            let options: Vec<_> = recent
+                .iter()
+                .filter_map(|model| {
+                    let (name, provider) = opencode_names(model)?;
+                    Some(serde_json::json!({ "id": model, "label": name, "detail": provider }))
+                })
+                .collect();
+            (current, options)
+        }
+        _ => return Err("only Claude and opencode tiles have a model".into()),
+    };
+    Ok(serde_json::json!({ "current": current, "options": options }).to_string())
+}
+
+/// Switch a tile's model by typing what a user would: `/model <alias>` in
+/// Claude; in opencode, its model picker, filtered to the one entry.
+/// shortcut: opencode's picker filter is fuzzy; name plus provider picked the
+/// right entry in testing. Use an opencode API for this if one appears.
+fn switch_model(harness: &str, choice: &str) -> Result<String, String> {
+    let (id, kind, status) = harness_info(harness)?;
+    if status == "working" {
+        return Err("the agent is working; switch when it is idle".into());
+    }
+    let pause = |ms| std::thread::sleep(Duration::from_millis(ms));
+    match kind {
+        HarnessKind::ClaudeCode => {
+            if !CLAUDE_MODELS.iter().any(|(alias, _)| *alias == choice) {
+                return Err(format!("unknown model {choice}"));
+            }
+            crate::request(&format!("send {id} /model {choice}"))?;
+            pause(200);
+            crate::request(&format!("key {id} enter"))?;
+        }
+        HarnessKind::OpenCode => {
+            let (name, provider) = opencode_names(choice).ok_or("unknown model")?;
+            crate::request(&format!("send {id} /models"))?;
+            pause(200);
+            crate::request(&format!("key {id} enter"))?;
+            pause(1500);
+            crate::request(&format!("send {id} {name} {provider}"))?;
+            pause(1000);
+            crate::request(&format!("key {id} enter"))?;
+        }
+        _ => return Err("only Claude and opencode tiles have a model".into()),
+    }
+    Ok("ok".into())
+}
+
+fn turns(
+    harness: &str,
+    limit: Option<&str>,
+) -> Result<Vec<termden_core::conversation::Turn>, String> {
+    let (id, kind, _) = harness_info(harness)?;
     let limit = limit.and_then(|n| n.parse().ok()).unwrap_or(80);
     Ok(termden_core::conversation::conversation(
         termden_core::HarnessId::new(id),
