@@ -372,7 +372,7 @@ $("say").onsubmit = (event) => {
   act(...(text.trim() ? [`send ${tile} ${text}`] : []), `key ${tile} enter`);
 };
 
-// Updates: the PC offers new builds of this app over the link.
+// Updates: new builds come from the update server (see src-tauri update).
 
 let updateChecked = 0;
 async function checkUpdate() {
@@ -381,7 +381,7 @@ async function checkUpdate() {
   try {
     const build = await invoke("update_available");
     $("update").hidden = build == null;
-    if (build != null) $("update-text").textContent = `A new version of the app is on your PC (build ${build}).`;
+    if (build != null) $("update-text").textContent = `A new version of the app is available (build ${build}).`;
   } catch {
     // Offline: try again on a later refresh.
     updateChecked = 0;
@@ -390,7 +390,7 @@ async function checkUpdate() {
 
 $("update-go").onclick = async () => {
   $("update-go").disabled = true;
-  $("update-text").textContent = "Downloading from your PC...";
+  $("update-text").textContent = "Downloading...";
   try {
     await invoke("update");
     $("update-text").textContent = "Confirm the install in the dialog.";

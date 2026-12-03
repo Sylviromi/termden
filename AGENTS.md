@@ -330,11 +330,15 @@ To add one: put its Ghostty theme file name, id and display name in
 - `remote::answer` serves some phone requests itself, off termden's UI thread:
   `screen|history ... ansi` (tmux `capture-pane -e`), `conversation <h> [n]`
   (`termden_core::conversation`: Claude transcript tail or opencode's
-  `session_message`, as JSON turns) and `app-info` / `app-chunk <offset>`
-  (the APK `scripts/android.sh` publishes to `state_dir()/app`, with its
-  build number = commit count, ABI and sha256). The phone installs it via
-  `TermdenPlugin.kt` (FileProvider + package installer); Android only accepts
-  it when signed with the same key.
+  `session_message`, as JSON turns).
+- App updates do not go through the PC: `scripts/android.sh` uploads aarch64
+  builds (`termden.apk`, then `build.json` with build = commit count, ABI,
+  sha256) to `rivy-heart:/var/lib/termden-app`, which Caddy serves on :80 at
+  `/termden/` (Caddyfile `handle_path`). The app fetches them over plain HTTP
+  from the relay's host, checks the sha256, and installs via `TermdenPlugin.kt`
+  (FileProvider + package installer); Android only accepts it when signed with
+  the same key. x86_64 (emulator) builds are not uploaded unless
+  `TERMDEN_APP_DEST` is set.
 - The phone app redials a link that died before a send, but never resends a
   line whose reply was lost (it may already have been typed).
 - `cargo run -p termden --example remote_join -- <pairing text> <line>...`

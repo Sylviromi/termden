@@ -45,11 +45,7 @@ const ALLOWED: &[&str] = &[
     "mail-send",
     // Served by `answer` itself:
     "conversation",
-    "app-info",
-    "app-chunk",
 ];
-/// Bytes of the app update per message.
-const APP_CHUNK: u64 = 512 * 1024;
 const MAX_FRAME: usize = 1 << 20;
 const TOKEN_LIFETIME: u64 = 10 * 60;
 /// The relay pings a waiting host every 15 s; silence this long means the link is dead.
@@ -428,12 +424,6 @@ fn answer(line: &str) -> Vec<u8> {
         ["screen", h, "ansi"] => Some(capture(h, None)),
         ["history", h, lines, "ansi"] => Some(capture(h, Some(lines))),
         ["conversation", h, rest @ ..] => Some(conversation(h, rest.first().copied())),
-        ["app-info"] => {
-            Some(fs::read_to_string(app_dir().join("build.json")).or(Ok("none".into())))
-        }
-        ["app-chunk", offset] => {
-            return app_chunk(offset).unwrap_or_else(|e| format!("error: {e}").into_bytes());
-        }
         _ => None,
     };
     local
@@ -485,24 +475,6 @@ fn conversation(harness: &str, limit: Option<&str>) -> Result<String, String> {
     let turns =
         termden_core::conversation::conversation(termden_core::HarnessId::new(id), kind, limit);
     serde_json::to_string(&turns).map_err(|e| e.to_string())
-}
-
-/// Where `scripts/android.sh` publishes the phone app: `termden.apk` and
-/// `build.json` (`{build, abi, size, sha256}`). Phones on an older build
-/// download it from here over their link.
-fn app_dir() -> PathBuf {
-    state_dir().join("app")
-}
-
-fn app_chunk(offset: &str) -> Result<Vec<u8>, String> {
-    let offset: u64 = offset.parse().map_err(|_| "offset expected")?;
-    let mut file = fs::File::open(app_dir().join("termden.apk")).map_err(|e| e.to_string())?;
-    std::io::Seek::seek(&mut file, std::io::SeekFrom::Start(offset)).map_err(|e| e.to_string())?;
-    let mut chunk = Vec::new();
-    file.take(APP_CHUNK)
-        .read_to_end(&mut chunk)
-        .map_err(|e| e.to_string())?;
-    Ok(chunk)
 }
 
 /// One control line from `ALLOWED`; a newline would smuggle a second command.

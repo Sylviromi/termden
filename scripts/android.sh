@@ -2,8 +2,9 @@
 # Build the signed termden phone app (mobile/).
 # usage: scripts/android.sh [aarch64|x86_64]   default aarch64 (phones); x86_64 for the emulator
 # The APK lands in target/android/termden.apk (install the first one with
-# `adb install -r`) and is published to ~/.local/state/termden/app, where
-# `termdenctl remote serve` offers it to paired phones as an in-app update.
+# `adb install -r`). Phone builds (aarch64) are then uploaded to the update
+# folder Caddy serves on rivy-heart (http://<relay host>/termden/), where the
+# app finds them. TERMDEN_APP_DEST overrides the scp target; empty skips it.
 set -e
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 TARGET=${1:-aarch64}
@@ -40,10 +41,14 @@ mkdir -p "$OUT"
 cp "$(find gen/android/app/build/outputs/apk -name '*release.apk' -newer Cargo.toml | head -1)" "$OUT/termden.apk"
 echo "built $OUT/termden.apk (build $TERMDEN_APP_BUILD)"
 
-APP=${XDG_STATE_HOME:-$HOME/.local/state}/termden/app
-mkdir -p "$APP"
-cp "$OUT/termden.apk" "$APP/termden.apk.new"
-mv "$APP/termden.apk.new" "$APP/termden.apk"
-printf '{"build":%s,"abi":"%s","size":%s,"sha256":"%s"}\n' "$TERMDEN_APP_BUILD" "$TARGET" \
-  "$(stat -c %s "$APP/termden.apk")" "$(sha256sum "$APP/termden.apk" | cut -d' ' -f1)" > "$APP/build.json"
-echo "published build $TERMDEN_APP_BUILD for $TARGET phones (in-app update)"
+DEST=${TERMDEN_APP_DEST-$( [ "$TARGET" = aarch64 ] && echo rivy-heart:/var/lib/termden-app )}
+[ -n "$DEST" ] || exit 0
+printf '{"build":%s,"abi":"%s","sha256":"%s"}\n' "$TERMDEN_APP_BUILD" "$TARGET" \
+  "$(sha256sum "$OUT/termden.apk" | cut -d' ' -f1)" > "$OUT/build.json"
+HOST=${DEST%%:*} DIR=${DEST#*:}
+ssh "$HOST" "mkdir -p '$DIR/.upload'"
+scp -q "$OUT/termden.apk" "$OUT/build.json" "$HOST:$DIR/.upload/"
+# The APK goes in before build.json, so a phone never fetches a half-written
+# or older APK for a new build number.
+ssh "$HOST" "chmod 644 '$DIR/.upload/'* && mv '$DIR/.upload/termden.apk' '$DIR/termden.apk' && mv '$DIR/.upload/build.json' '$DIR/build.json'"
+echo "published build $TERMDEN_APP_BUILD for $TARGET phones to $DEST"

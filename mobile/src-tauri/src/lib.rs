@@ -2,7 +2,7 @@
 //! `remote pair` shows, then runs control lines over an end-to-end encrypted
 //! tether link through the relay. The UI (`../ui`) calls `pair`, `call`,
 //! `paired`, `forget`, and `update_available` / `update` for new app builds,
-//! which the PC serves over the same link.
+//! which Caddy serves on the relay's host.
 //!
 //! The pairing code is `TD1:<relay>/<CODE>/<base32(token, fingerprint)>`. The
 //! PC sends its public keys first on every connection: on pairing they must
@@ -227,40 +227,51 @@ fn request(app: &AppHandle, conn: &Conn, line: &str) -> R<Vec<u8>> {
 /// This build's number (`scripts/android.sh` sets it from the commit count).
 const BUILD: &str = env!("TERMDEN_APP_BUILD");
 
-/// What `remote serve` says about the APK it can hand out.
+/// What `scripts/android.sh` uploads beside the APK.
 #[derive(Deserialize)]
 struct Offer {
     build: u64,
     abi: String,
-    size: usize,
     sha256: String,
 }
 
-fn offer(app: &AppHandle, conn: &Conn) -> R<Option<Offer>> {
-    let reply = request(app, conn, "app-info")?;
-    let newer = |o: &Offer| o.abi == std::env::consts::ARCH && o.build > BUILD.parse().unwrap_or(0);
-    Ok(serde_json::from_slice::<Offer>(&reply).ok().filter(newer))
-}
-
-/// The newer build the PC offers for this phone, if any.
-#[tauri::command(async)]
-fn update_available(app: AppHandle, conn: State<Conn>) -> R<Option<u64>> {
-    Ok(offer(&app, &conn)?.map(|o| o.build))
-}
-
-/// Download the PC's build over the link, check it, and hand it to Android's
-/// installer (which only accepts an APK signed with this app's key).
-#[tauri::command(async)]
-fn update(app: AppHandle, conn: State<Conn>) -> R<()> {
-    let offer = offer(&app, &conn)?.ok_or("no newer build on the PC")?;
-    let mut apk = Vec::with_capacity(offer.size);
-    while apk.len() < offer.size {
-        let chunk = request(&app, &conn, &format!("app-chunk {}", apk.len()))?;
-        if chunk.is_empty() || chunk.starts_with(b"error: ") {
-            return Err(format!("download failed: {}", String::from_utf8_lossy(&chunk)));
-        }
-        apk.extend_from_slice(&chunk);
+/// GET from the update folder Caddy serves on the relay's host
+/// (`http://<relay host>/termden/`). Plain HTTP: the APK is checked against
+/// `build.json` here and against this app's signing key by Android.
+fn fetch(app: &AppHandle, name: &str) -> R<Vec<u8>> {
+    use std::io::Write;
+    let p = load(app)?.ok_or("not paired")?;
+    let host = p.relay.rsplit_once(':').map_or(p.relay.as_str(), |(host, _)| host);
+    let mut stream = std::net::TcpStream::connect((host, 80)).map_err(|e| format!("update server: {e}"))?;
+    stream.set_read_timeout(Some(Duration::from_secs(120))).map_err(|e| e.to_string())?;
+    write!(stream, "GET /termden/{name} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n").map_err(|e| e.to_string())?;
+    let mut reply = Vec::new();
+    stream.read_to_end(&mut reply).map_err(|e| format!("update server: {e}"))?;
+    let end = reply.windows(4).position(|w| w == b"\r\n\r\n").ok_or("bad reply from the update server")?;
+    let status = String::from_utf8_lossy(&reply[..end]).lines().next().unwrap_or_default().to_string();
+    if !status.starts_with("HTTP/1.1 200") {
+        return Err(format!("update server: {status}"));
     }
+    Ok(reply.split_off(end + 4))
+}
+
+fn offer(app: &AppHandle) -> R<Option<Offer>> {
+    let newer = |o: &Offer| o.abi == std::env::consts::ARCH && o.build > BUILD.parse().unwrap_or(0);
+    Ok(serde_json::from_slice::<Offer>(&fetch(app, "build.json")?).ok().filter(newer))
+}
+
+/// The newer build the update server has for this phone, if any.
+#[tauri::command(async)]
+fn update_available(app: AppHandle) -> R<Option<u64>> {
+    Ok(offer(&app)?.map(|o| o.build))
+}
+
+/// Download the newer build, check it, and hand it to Android's installer
+/// (which only accepts an APK signed with this app's key).
+#[tauri::command(async)]
+fn update(app: AppHandle) -> R<()> {
+    let offer = offer(&app)?.ok_or("no newer build on the update server")?;
+    let apk = fetch(&app, "termden.apk")?;
     if hex(&Sha256::digest(&apk)) != offer.sha256 {
         return Err("the download is corrupt; try again".into());
     }

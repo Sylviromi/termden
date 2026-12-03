@@ -47,9 +47,10 @@ scripts/android.sh          # build the APK into target/android/termden.apk
 Agent tiles open as a chat (your messages, replies, one line per tool call,
 and the screen's end when the agent asks something); every tile also has the
 terminal view in colour. The app updates itself: `scripts/android.sh`
-publishes each build to `~/.local/state/termden/app`, and the app offers it
-and downloads it from your PC over the same encrypted link (install the first
-APK by hand).
+uploads each phone build to rivy-heart, where Caddy serves it at
+`http://<relay host>/termden/`; the app offers it, checks its sha256 and hands
+it to Android, which only accepts an update signed with the same key (install
+the first APK by hand).
 
 The server runs in the background, one per user (`remote.lock`), and termden
 starts it on launch once a phone was ever paired, so the phone stays reachable
