@@ -509,6 +509,8 @@ impl Engine {
                     "id": w.id,
                     "name": w.name,
                     "path": w.path,
+                    "home": w.home,
+                    "unloaded": w.unloaded,
                     "harnesses": harnesses,
                     "layout": self.layouts.get(&w.id),
                 })

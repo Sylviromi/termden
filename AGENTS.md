@@ -395,6 +395,14 @@ To add one: put its Ghostty theme file name, id and display name in
   (FileProvider + package installer); Android only accepts it when signed with
   the same key. x86_64 (emulator) builds are not uploaded unless
   `TERMDEN_APP_DEST` is set.
+- Tile view: no key bar. A waiting question or permission prompt (status
+  needs-input, or a Claude `AskUserQuestion` call with no answer yet, which
+  rings no bell) shows its numbered choices as buttons (`promptOptions` in
+  `app.js` reads them off the plain screen; a choice is typed as its digit),
+  else Confirm and Cancel. The header closes the tile (`close`, confirmed).
+  The Terminal tab is for debugging. Home lists put-away (unloaded) and empty
+  workspaces folded; tapping one `activate`s it. Workspaces are created by
+  the Home agent, not from the phone.
 - Chat input: a Claude prompt typed while it works is a `queue-operation`
   in the transcript (shown as a queued user turn until `remove`d mid-turn or
   `dequeue`d into a plain prompt). Holding Send offers "Interrupt and send":

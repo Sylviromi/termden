@@ -124,9 +124,13 @@ async function refreshState() {
 function renderHome() {
   const list = $("workspaces");
   if (!state) return;
+  // Put away (unloaded) or empty workspaces fold into one list; tapping one
+  // loads it. New workspaces come from the Home agent, not from here.
+  const shown = (ws) => !ws.unloaded && (ws.harnesses.length || ws.id === state.active);
+  const away = state.workspaces.filter((ws) => !shown(ws));
   list.replaceChildren(
     ...state.workspaces
-      .filter((ws) => ws.harnesses.length || ws.id === state.active)
+      .filter(shown)
       .map((ws) =>
         el(
           "section",
@@ -153,7 +157,44 @@ function renderHome() {
           ),
         ),
       ),
+    ...(away.length ? [awayList(away)] : []),
   );
+}
+
+let awayOpen = false;
+function awayList(away) {
+  const list = el(
+    "details",
+    { className: "away", open: awayOpen },
+    el("summary", {}, `Put away (${away.length})`),
+    ...away.map((ws) =>
+      el(
+        "button",
+        { className: "harness", onclick: () => load(ws.id) },
+        el(
+          "div",
+          { className: "text" },
+          el("div", { className: "name", textContent: ws.name }),
+          el("div", {
+            className: "sub",
+            textContent: ws.harnesses.length ? `${ws.harnesses.length} tiles, put away` : "no tiles",
+          }),
+        ),
+        el("span", { className: "icon chev", textContent: String.fromCodePoint(0xe5cc) }),
+      ),
+    ),
+  );
+  list.ontoggle = () => (awayOpen = list.open);
+  return list;
+}
+
+async function load(ws) {
+  try {
+    await call(`activate ${ws}`);
+    if (await refreshState()) renderHome();
+  } catch (e) {
+    $("home-error").textContent = errText(e);
+  }
 }
 
 function harnessRow(h) {
@@ -210,7 +251,7 @@ async function goHome() {
 
 $("refresh").onclick = goHome;
 
-// Tile: chat (agents) or the coloured terminal, keys and typing
+// Tile: chat (agents) or the coloured terminal (for debugging), and typing
 
 const CHAT_EVERY = 1200;
 let mode = "term"; // "chat" | "term"
@@ -332,14 +373,59 @@ async function pollChat() {
     );
     if (stick) chat.scrollTop = chat.scrollHeight;
   }
-  // A question or permission prompt lives only on the terminal: show its end.
-  const asking = h?.status === "needs-input";
+  // A question or permission prompt lives only on the terminal: its choices
+  // become buttons. Without numbered choices, Confirm and Cancel stand in.
+  // Claude's questions ring no bell: an AskUserQuestion call without an
+  // answer yet (its detail has no output after the input) is one too.
+  const last = chatTurns[chatTurns.length - 1];
+  const pending = last?.tool === "AskUserQuestion" && !last.detail?.includes("\n\n") && h?.status !== "working";
+  const asking = h?.status === "needs-input" || pending;
   $("ask").hidden = !asking;
   if (asking) {
-    const lines = (await call(`screen ${id} ansi`)).split("\n").filter((l) => l.replace(/\x1b\[[0-9;]*m/g, "").trim());
-    $("ask-screen").replaceChildren(ansiNodes(lines.slice(-14).join("\n")));
+    const screen = await call(`screen ${id}`);
+    if (tile !== id) return;
+    const { options, question } = promptOptions(screen);
+    const tail = screen.split("\n").filter((l) => l.trim()).slice(-8).join("\n");
+    $("ask-question").textContent = options.length ? question : tail;
+    const choice = (label, ...lines) => el("button", { onclick: () => act(...lines) }, label);
+    $("ask-options").replaceChildren(
+      ...(options.length
+        ? options.map((o) => choice(o.label, `send ${id} ${o.n}`))
+        : [choice("Confirm", `key ${id} enter`), choice("Cancel", `key ${id} escape`)]),
+    );
   }
 }
+
+// The numbered choices of a question or permission prompt on an agent's
+// screen, and the lines asking it. Claude numbers its choices (`❯ 1. Yes`),
+// for its questions and its permission prompts alike; typing the number picks
+// one. Plain text, no colour escapes.
+function promptOptions(screen) {
+  const lines = screen.split("\n").map((l) => l.replace(/[│┃║╭╮╰╯]/g, "").trimEnd());
+  const option = /^\s*(?:[❯›>]\s*)?(\d{1,2})[.)]\s+(.+?)\s*$/;
+  const rule = /^\s*[─━═-]{3,}\s*$/;
+  let first = -1;
+  let last = -1;
+  const options = [];
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const m = lines[i].match(option);
+    if (m) {
+      if (last < 0) last = i;
+      first = i;
+      options.unshift({ n: m[1], label: m[2].replace(/\s*\(esc\)$/i, "") });
+    } else if (last >= 0 && lines[i].trim() && !/^\s{3,}/.test(lines[i]) && !rule.test(lines[i])) {
+      // An unindented line ends the list; indented ones are option details,
+      // and rules may split it (Claude's "Chat about this").
+      break;
+    }
+  }
+  // The question: the lines above the choices, up to the rule over them.
+  const above = first < 0 ? [] : lines.slice(0, first);
+  const top = above.findLastIndex((l) => rule.test(l));
+  const question = above.slice(top + 1).filter((l) => l.trim()).slice(-6);
+  return { options, question: question.map((l) => l.trim()).join("\n") };
+}
+
 
 async function poll() {
   const id = tile;
@@ -414,11 +500,17 @@ async function act(...lines) {
   }
 }
 
-for (const button of document.querySelectorAll(".keys button")) {
-  const key = button.dataset.key;
-  // Digits answer agent menus; typed as text, not as key names.
-  button.onclick = () => act(/^\d$/.test(key) ? `send ${tile} ${key}` : `key ${tile} ${key}`);
-}
+// Closing ends the agent for good (its tmux session is killed).
+$("close-tile").onclick = async () => {
+  const h = harnessById(tile);
+  if (!confirm(`Close ${h?.name ?? "this tile"}? Its terminal and what runs in it end.`)) return;
+  try {
+    await call(`close ${tile}`);
+    history.back();
+  } catch (e) {
+    $("tile-error").textContent = errText(e);
+  }
+};
 
 function say(interrupt) {
   const text = $("say-text").value.replace(/[\r\n]+/g, " ");

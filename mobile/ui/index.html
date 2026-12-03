@@ -50,6 +50,7 @@
       </div>
       <button id="fit" class="icon-button" aria-label="Fit to width" aria-pressed="false"><span class="icon">&#xeb8e;</span></button>
       <button id="history" class="icon-button" aria-label="Scrollback" aria-pressed="false"><span class="icon">&#xe889;</span></button>
+      <button id="close-tile" class="icon-button" aria-label="Close this agent"><span class="icon">&#xe5cd;</span></button>
     </header>
     <div id="tabs" class="tabs" role="tablist">
       <button id="tab-chat" role="tab">Chat</button>
@@ -60,20 +61,10 @@
     <pre id="screen" tabindex="0" aria-live="off"></pre>
     <section id="ask" class="ask" hidden>
       <p>Waiting for your answer</p>
-      <pre id="ask-screen"></pre>
+      <pre id="ask-question"></pre>
+      <div id="ask-options" class="ask-options"></div>
     </section>
     <footer class="controls">
-      <div class="keys" role="group" aria-label="Keys">
-        <button data-key="escape">Esc</button>
-        <button data-key="ctrl-c">Ctrl C</button>
-        <button data-key="tab">Tab</button>
-        <button data-key="up" aria-label="Up"><span class="icon">&#xe5d8;</span></button>
-        <button data-key="down" aria-label="Down"><span class="icon">&#xe5db;</span></button>
-        <button data-key="enter" aria-label="Enter"><span class="icon">&#xe31b;</span></button>
-        <button data-key="1">1</button>
-        <button data-key="2">2</button>
-        <button data-key="3">3</button>
-      </div>
       <form id="say" class="say">
         <input id="say-text" placeholder="Type, then send with Enter" autocapitalize="off" autocomplete="off" enterkeyhint="send">
         <button id="say-go" class="icon-button accent" aria-label="Send, hold to interrupt"><span class="icon">&#xe163;</span></button>

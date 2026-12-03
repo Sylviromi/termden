@@ -114,6 +114,8 @@ fn tool_summary(input: &Value) -> String {
     let text = KEYS
         .iter()
         .find_map(|key| input.get(key).and_then(Value::as_str))
+        // AskUserQuestion: the (first) question.
+        .or_else(|| input["questions"][0]["question"].as_str())
         .map(str::to_string)
         .unwrap_or_else(|| match input {
             Value::Object(map) if map.is_empty() => String::new(),

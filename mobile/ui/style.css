@@ -151,8 +151,6 @@ input:focus, textarea:focus { border-color: var(--blue); }
 }
 #screen.fit { white-space: pre-wrap; word-break: break-all; }
 .controls { background: var(--mantle); border-top: 1px solid var(--surface0); padding: 8px; display: flex; flex-direction: column; gap: 8px; }
-.keys { display: flex; gap: 6px; overflow-x: auto; scrollbar-width: none; }
-.keys button { flex: none; min-width: 44px; padding: 0 12px; font-size: 13px; }
 .say { display: flex; gap: 8px; position: relative; }
 #say-go { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
 .send-menu { position: absolute; right: 0; bottom: calc(100% + 8px); padding: 6px; background: var(--surface0); border-radius: var(--radius); box-shadow: 0 6px 20px rgb(0 0 0 / 0.45); z-index: 5; }
@@ -213,4 +211,10 @@ details.tool .md-code { margin: 6px 0 0; max-height: 40vh; overflow: auto; white
 
 .ask { background: var(--mantle); border-top: 1px solid var(--surface0); padding: 8px 10px 0; }
 .ask p { margin: 0 0 6px; color: var(--yellow); font-size: 13px; font-weight: 600; }
-.ask pre { margin: 0; max-height: 38vh; overflow: auto; padding: 8px; background: var(--base); border-radius: 8px; font: 11px/1.35 "JetBrainsMono NF", "Adwaita Mono", monospace; }
+.ask pre { margin: 0; max-height: 24vh; overflow: auto; padding: 8px; background: var(--base); border-radius: 8px; white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.4 "JetBrainsMono NF", "Adwaita Mono", monospace; }
+.ask-options { display: flex; flex-direction: column; gap: 6px; padding: 8px 0; }
+.ask-options button { min-height: 44px; padding: 8px 14px; text-align: left; background: var(--surface0); color: var(--text); }
+.away { margin-top: 18px; }
+.away > summary { list-style: none; cursor: pointer; padding: 10px 2px; color: var(--subtext); font-size: 13px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; }
+.away > summary::-webkit-details-marker { display: none; }
+.away .harness { margin-bottom: 8px; }
