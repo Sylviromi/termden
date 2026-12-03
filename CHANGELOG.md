@@ -5,6 +5,10 @@ publishes the section for a tag as its release notes, and the in-app update
 popup shows it: write a `## vX.Y.Z` section before tagging (CI refuses tags
 without one). Keep it to what users notice, one line each.
 
+## v0.11.2
+
+- Phone: the chat shows opencode's replies, thinking and tool calls again (opencode 2.4 stores them differently); its scripted tool calls show their first line instead of raw JSON
+
 ## v0.11.1
 
 - Phone: when an agent asks you something or wants permission, the chat shows its choices as buttons; tap one to answer

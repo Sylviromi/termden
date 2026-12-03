@@ -5,7 +5,7 @@ members = ["crates/core", "crates/engine", "crates/app"]
 exclude = ["mobile/src-tauri"]
 
 [workspace.package]
-version = "0.11.1"
+version = "0.11.2"
 edition = "2024"
 rust-version = "1.90"
 license = "GPL-3.0-or-later"
@@ -17,8 +17,8 @@ keywords = ["terminal", "tmux", "agents", "claude", "gpui"]
 categories = ["command-line-utilities", "development-tools"]
 
 [workspace.dependencies]
-termden-core = { path = "crates/core", version = "0.11.1" }
-termden-engine = { path = "crates/engine", version = "0.11.1" }
+termden-core = { path = "crates/core", version = "0.11.2" }
+termden-engine = { path = "crates/engine", version = "0.11.2" }
 gpui = "0.2.2"
 serde = { version = "1", features = ["derive"] }
 toml = "0.8"
