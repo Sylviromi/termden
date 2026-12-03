@@ -10,7 +10,9 @@ set -uo pipefail
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
-if target/debug/termdenctl ping >/dev/null 2>&1; then
+# The daemon answers `ping` with the window closed too; only an open window
+# answers `window-state`.
+if target/debug/termdenctl window-state >/dev/null 2>&1; then
     command -v hyprctl >/dev/null && hyprctl -q dispatch focuswindow class:termden
     exit 0
 fi

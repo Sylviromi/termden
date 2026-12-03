@@ -51,7 +51,7 @@ fn main() {
     // A second launch (app launcher, shell) focuses the running window instead.
     if mode == state::Mode::Live
         && std::env::var_os("TERMDEN_RELOADED").is_none()
-        && std::os::unix::net::UnixStream::connect(termden_core::state::control_socket()).is_ok()
+        && std::os::unix::net::UnixStream::connect(termden_engine::daemon::gui_socket()).is_ok()
     {
         let _ = std::process::Command::new("hyprctl")
             .args(["-q", "dispatch", "focuswindow", "class:termden"])
