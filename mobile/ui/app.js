@@ -202,6 +202,7 @@ async function goHome() {
       renderHome();
       checkUpdate();
     }
+    openTapped();
     if (tile === null && !$("home").hidden) timer = setTimeout(tick, STATE_EVERY);
   };
   await tick();
@@ -320,6 +321,7 @@ function openTile(id) {
     if (Date.now() - last > STATE_EVERY) {
       last = Date.now();
       if (await refreshState()) renderTileHead();
+      openTapped();
     }
     if (tile === id) timer = setTimeout(tick, mode === "chat" ? CHAT_EVERY : SCREEN_EVERY);
   };
@@ -401,6 +403,20 @@ $("update-go").onclick = async () => {
   }
 };
 
+// Alerts: the Rust side posts them only while the page is hidden; a tapped
+// one opens its tile.
+
+async function openTapped() {
+  const harness = await invoke("take_opened").catch(() => 0);
+  if (harness && $("pair").hidden && harness !== tile) openTile(harness);
+}
+
+document.addEventListener("visibilitychange", () => {
+  invoke("set_visible", { on: !document.hidden });
+  if (!document.hidden) openTapped();
+});
+invoke("set_visible", { on: !document.hidden });
+
 // Start
 
 (async () => {
@@ -408,7 +424,8 @@ $("update-go").onclick = async () => {
     const paired = await invoke("paired");
     if (paired) {
       $("host").textContent = paired.host;
-      goHome();
+      await goHome();
+      openTapped();
     } else {
       show("pair");
     }

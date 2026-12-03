@@ -286,13 +286,108 @@ fn update(app: AppHandle) -> R<()> {
     Ok(())
 }
 
-/// The app's Kotlin side (TermdenPlugin.kt): the package installer.
+/// Whether the page is on screen; alerts are only posted while it is not.
+#[derive(Default)]
+struct Visible(std::sync::atomic::AtomicBool);
+
+#[tauri::command]
+fn set_visible(visible: State<Visible>, on: bool) {
+    visible.0.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The harness of the alert the user tapped (0: none).
+#[tauri::command(async)]
+fn take_opened(app: AppHandle) -> R<u64> {
+    #[cfg(mobile)]
+    {
+        let opened: serde_json::Value = app
+            .state::<Android>()
+            .0
+            .run_mobile_plugin("takeOpened", serde_json::json!({}))
+            .map_err(|e| e.to_string())?;
+        return Ok(opened["harness"].as_u64().unwrap_or(0));
+    }
+    #[cfg(not(mobile))]
+    {
+        let _ = app;
+        Ok(0)
+    }
+}
+
+/// Agent alerts: every 10 s, compare the agents' statuses and the user's
+/// inbox with the previous look, and post what changed while the app is not
+/// on screen. TermdenService keeps the app (and this thread) running in the
+/// background until it is swiped away.
+fn watch(app: AppHandle) {
+    std::thread::spawn(move || {
+        let mut last: Option<(std::collections::HashMap<u64, String>, usize)> = None;
+        loop {
+            std::thread::sleep(Duration::from_secs(10));
+            if !matches!(load(&app), Ok(Some(_))) {
+                last = None;
+                continue;
+            }
+            let conn = app.state::<Conn>();
+            let Some(state) = request(&app, &conn, "state").ok().and_then(|r| serde_json::from_slice::<serde_json::Value>(&r).ok()) else {
+                continue;
+            };
+            // Older termden builds have no inbox; then only statuses alert.
+            let inbox = request(&app, &conn, "inbox")
+                .ok()
+                .and_then(|r| serde_json::from_slice::<Vec<serde_json::Value>>(&r).ok())
+                .unwrap_or_default();
+            let agents: Vec<&serde_json::Value> = state["workspaces"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .flat_map(|ws| ws["harnesses"].as_array().into_iter().flatten())
+                .filter(|h| h["kind"] != "shell")
+                .collect();
+            let statuses = agents.iter().map(|h| (h["id"].as_u64().unwrap_or(0), h["status"].as_str().unwrap_or("").to_string())).collect();
+            let hidden = !app.state::<Visible>().0.load(std::sync::atomic::Ordering::Relaxed);
+            if let (Some((before, seen)), true) = (&last, hidden) {
+                for h in &agents {
+                    let id = h["id"].as_u64().unwrap_or(0);
+                    let name = h["name"].as_str().unwrap_or("An agent");
+                    let what = h["agent_title"].as_str().or(h["title"].as_str()).unwrap_or("").to_string();
+                    let was = before.get(&id).map(String::as_str);
+                    let title = match (was, h["status"].as_str().unwrap_or("")) {
+                        (Some(was), now) if was == now => continue,
+                        (_, "needs-input") => format!("{name} needs your input"),
+                        (_, "error") => format!("{name} stopped with an error"),
+                        (Some("working"), "idle") => format!("{name} finished"),
+                        _ => continue,
+                    };
+                    alert(&app, id as i32, &title, &what, id);
+                }
+                for (n, message) in inbox.iter().enumerate().skip(*seen) {
+                    let from = message["from"].as_str().unwrap_or("An agent");
+                    let text = message["text"].as_str().unwrap_or("");
+                    alert(&app, 100_000 + n as i32, &format!("Message from {from}"), text, 0);
+                }
+            }
+            // The feed keeps its last 200 entries, so the inbox can shrink.
+            last = Some((statuses, inbox.len()));
+        }
+    });
+}
+
+#[cfg_attr(not(mobile), allow(unused_variables))]
+fn alert(app: &AppHandle, id: i32, title: &str, text: &str, harness: u64) {
+    #[cfg(mobile)]
+    let _ = app.state::<Android>().0.run_mobile_plugin::<serde_json::Value>(
+        "notify",
+        serde_json::json!({ "id": id, "title": title, "text": text, "harness": harness }),
+    );
+}
+
+/// The app's Kotlin side (TermdenPlugin.kt): the package installer and alerts.
 #[cfg(mobile)]
 struct Android(tauri::plugin::PluginHandle<tauri::Wry>);
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let builder = tauri::Builder::default().manage(Conn::default());
+    let builder = tauri::Builder::default().manage(Conn::default()).manage(Visible::default());
     #[cfg(mobile)]
     let builder = builder.plugin(tauri_plugin_barcode_scanner::init()).plugin(
         tauri::plugin::Builder::<tauri::Wry, ()>::new("termden")
@@ -303,7 +398,20 @@ pub fn run() {
             .build(),
     );
     builder
-        .invoke_handler(tauri::generate_handler![pair, paired, forget, call, update_available, update])
+        .setup(|app| {
+            watch(app.handle().clone());
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            pair,
+            paired,
+            forget,
+            call,
+            update_available,
+            update,
+            set_visible,
+            take_opened
+        ])
         .run(tauri::generate_context!())
         .expect("error while running termden mobile");
 }

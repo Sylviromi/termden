@@ -44,7 +44,10 @@ termdenctl remote revoke <name>   # unpair a phone
 scripts/android.sh          # build the APK into target/android/termden.apk
 ```
 
-Agent tiles open as a chat (your messages, replies, one line per tool call,
+While the app is open (also in the background, until you swipe it away) it
+notifies you when an agent needs input, finishes, fails, or sends you a
+message (`termden_send_mail` to `user`, which also lands in the activity
+feed). Agent tiles open as a chat (your messages, replies, one line per tool call,
 and the screen's end when the agent asks something); every tile also has the
 terminal view in colour. The app updates itself: `scripts/android.sh`
 uploads each phone build to rivy-heart, where Caddy serves it at

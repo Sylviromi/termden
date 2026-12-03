@@ -20,6 +20,9 @@ use termden_core::{HarnessId, HarnessKind, MailKind, WorkspaceId};
 use crate::pty;
 use crate::state::TermdenApp;
 
+/// Recipient name of mail to the human, in `mail-send` and the activity feed.
+const USER: &str = "you";
+
 type Request = (String, async_channel::Sender<String>);
 
 pub fn listen(cx: &mut Context<TermdenApp>) {
@@ -115,7 +118,9 @@ commands (<h> is a harness id or name; <ws> a workspace id or name):
   activate <ws>              switch workspace (also loads an unloaded one)
   unload <ws>                put a workspace away (not Home); tmux keeps running
   rename-workspace <ws> <n>  rename a workspace
-  mail-send <json>           deliver {from,to,text,kind?} (kind info|ask|urgent; from may be 0)
+  mail-send <json>           deliver {from,to,text,kind?} (kind info|ask|urgent; from may be 0;
+                             to `user` posts it to the activity feed and the paired phone)
+  inbox                      JSON: messages agents sent the user
   mail-read <h>              JSON: unread messages for <h>, marked read
   mail-peek <h>              same, left unread; mail-ack <h> <id,id> marks them read
   mail-pull <h>              mail-peek from a harness plugin (also its liveness)
@@ -350,14 +355,21 @@ impl TermdenApp {
                         Ok(body) => body,
                         Err(error) => return format!("error: bad json: {error}"),
                     };
-                let Some(to) = self.find_harness(body["to"].as_str()) else {
-                    return NO_HARNESS.into();
-                };
                 let from = self.find_harness(body["from"].as_str());
                 let text = body["text"].as_str().unwrap_or("").trim().to_string();
                 if text.is_empty() || text.len() > 20_000 {
                     return "error: text must be 1..20000 bytes".into();
                 }
+                // The human has no mailbox: it is an activity entry (and a
+                // phone notification, see `inbox`).
+                if body["to"].as_str() == Some("user") {
+                    self.log_to_user(from, text);
+                    cx.notify();
+                    return "ok".into();
+                }
+                let Some(to) = self.find_harness(body["to"].as_str()) else {
+                    return NO_HARNESS.into();
+                };
                 if from == Some(to) {
                     return "error: cannot message yourself".into();
                 }
@@ -370,6 +382,15 @@ impl TermdenApp {
                 };
                 self.send_mail(from, to, text, kind).into()
             }
+            // Messages agents sent the user, newest last (`mail-send` to `user`).
+            "inbox" => serde_json::Value::Array(
+                self.activity
+                    .iter()
+                    .filter(|a| a.to.as_ref().is_some_and(|(to, _)| to == USER))
+                    .map(|a| json!({ "time": a.time, "from": a.name, "text": a.detail }))
+                    .collect(),
+            )
+            .to_string(),
             "mail-read" | "mail-pull" | "mail-peek" => match self.find_harness(arg) {
                 Some(id) => {
                     if verb == "mail-pull" {

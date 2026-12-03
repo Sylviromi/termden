@@ -331,6 +331,12 @@ To add one: put its Ghostty theme file name, id and display name in
   `screen|history ... ansi` (tmux `capture-pane -e`), `conversation <h> [n]`
   (`termden_core::conversation`: Claude transcript tail or opencode's
   `session_message`, as JSON turns).
+- Alerts: the app's Rust `watch` thread polls `state` and `inbox` every 10 s
+  and posts what changed (needs-input, error, working to idle, new mail to
+  the user) while the page is hidden. `TermdenService` (foreground service,
+  type remoteMessaging) keeps the app alive in the background and stops on
+  swipe-away (`onTaskRemoved`). Mail to `user` is an activity entry
+  (`log_to_user`), read by the `inbox` control verb.
 - App updates do not go through the PC: `scripts/android.sh` uploads aarch64
   builds (`termden.apk`, then `build.json` with build = commit count, ABI,
   sha256) to `rivy-heart:/var/lib/termden-app`, which Caddy serves on :80 at

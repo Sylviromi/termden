@@ -43,6 +43,7 @@ const ALLOWED: &[&str] = &[
     "restart",
     "activate",
     "mail-send",
+    "inbox",
     // Served by `answer` itself:
     "conversation",
 ];

@@ -235,6 +235,24 @@ impl TermdenApp {
         }
     }
 
+    /// A message an agent sent the human (`mail-send` to `user`).
+    pub fn log_to_user(&mut self, from: Option<HarnessId>, text: String) {
+        let (name, accent) = from
+            .and_then(|id| self.harness(id))
+            .map(|(workspace, h)| (h.name.clone(), h.color.unwrap_or(workspace.accent)))
+            .unwrap_or_else(|| ("termden".into(), 0));
+        self.push_activity(Activity {
+            time: crate::state::clock(0),
+            name,
+            message: "message for you".into(),
+            accent,
+            to: Some(("you".into(), accent)),
+            harness: from,
+            detail: Some(text),
+            ..Default::default()
+        });
+    }
+
     fn push_activity(&mut self, entry: Activity) {
         self.activity.push(entry);
         if self.activity.len() > 200 {
