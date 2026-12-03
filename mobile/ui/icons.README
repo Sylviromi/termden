@@ -1,0 +1,6 @@
+Material Symbols Rounded subset (Apache License 2.0) for the phone UI, from
+/usr/share/fonts/TTF/MaterialSymbolsRounded[FILL,GRAD,opsz,wght].ttf:
+
+    pyftsubset 'MaterialSymbolsRounded[FILL,GRAD,opsz,wght].ttf' \
+      --unicodes=U+0020-007E,U+E5C4,U+E145,U+E5CD,U+E5CC,U+E5D5,U+EB8E,U+E889,U+E163,U+F206,U+E16F,U+E31B,U+E14F,U+E5D8,U+E5DB \
+      --layout-features='' --name-IDs='*' --notdef-outline --output-file=icons.ttf

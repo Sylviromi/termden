@@ -122,7 +122,11 @@ crates/app/                package `termden`: GPUI binary `termden` + `termdenct
                            TERMDEN_UPDATE_URL points it at a test JSON
   widgets.rs               dots, badges, pills, spinner, icon buttons
   bin/termdenctl/          second binary of the same package: socket client,
-                           screenshot, `mail`, `mcp` stdio server
+                           screenshot, `mail`, `mcp` stdio server, `remote`
+                           (phone bridge over tether, see Phone below)
+mobile/                    Android app (Tauri 2, own Cargo workspace, excluded
+                           from ours): src-tauri/ link + pairing, ui/ static
+                           HTML/JS/CSS. Built by scripts/android.sh
 scripts/headless-shot.sh    private Weston compositor + capture
 scripts/install.sh          curl | sh installer for the latest release
 .github/workflows/release.yml  tag v* -> release tarball
@@ -299,6 +303,29 @@ To add one: put its Ghostty theme file name, id and display name in
 - Catppuccin Mocha and Everforest keep hand-tuned palettes (`for_id`).
 - `theme::tests::every_theme_is_usable` checks ids, contrast and cycling;
   keep it passing. Keep the accent order: workspaces store an index into it.
+
+### Phone
+
+- `termdenctl remote serve` is the PC end: it dials the relay as host under
+  the code in `state_dir()/remote.json` (0600: host keys, pinned devices,
+  pairing tokens), serves each phone on a thread and dials again. Each phone
+  message is one control line, checked against `remote::ALLOWED`; the reply
+  is the control output. Keep that allowlist free of layout, reload, update,
+  settings and naming commands. `send`/`key` go through `Session::input`, so
+  phone typing counts as human input for the mail draft guard.
+- Crypto, invites, the link and the relay dial come from the public `tether`
+  crates (git dep by tag; source in `/mnt/Projects/tether`). The relay is
+  `tether-relay` (private, `/mnt/Projects/tether-relay`, deploy with its
+  `scripts/deploy.sh`) on rivy-heart:443, shared with Ivy Screen. Change the
+  protocol in tether, tag it, then bump the tag here and in `mobile/`.
+- The phone app redials a link that died before a send, but never resends a
+  line whose reply was lost (it may already have been typed).
+- `cargo run -p termden --example remote_join -- <pairing text> <line>...`
+  stands in for the phone when testing `remote serve` (use a throwaway
+  `XDG_STATE_HOME` and a fresh headless instance).
+- Build the APK with `scripts/android.sh [aarch64|x86_64]`; the release key
+  is `~/.config/termden/android-release.jks` (outside the repo). Test in the
+  `rhodon` AVD headless (`emulator -no-window`), never a window on the desktop.
 
 ## Gotchas (learned the hard way)
 

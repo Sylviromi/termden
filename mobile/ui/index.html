@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+  <title>termden</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <section id="pair" class="screen" hidden>
+    <header class="bar"><h1>termden</h1></header>
+    <div class="pad stack">
+      <p class="lead">Control the agents on your PC from this phone.</p>
+      <ol class="steps">
+        <li>On the PC, keep <code>termdenctl remote serve</code> running (a shell tile works).</li>
+        <li>Run <code>termdenctl remote pair</code> and scan the code it prints.</li>
+      </ol>
+      <button id="scan" class="primary"><span class="icon">&#xf206;</span>Scan pairing code</button>
+      <label class="field">Or paste the pairing text
+        <textarea id="pair-text" rows="4" spellcheck="false" autocapitalize="off" autocomplete="off"></textarea>
+      </label>
+      <label class="field">Name for this phone
+        <input id="pair-name" value="phone" autocapitalize="off" autocomplete="off">
+      </label>
+      <button id="pair-go">Pair</button>
+      <p id="pair-error" class="error" role="alert"></p>
+    </div>
+  </section>
+
+  <section id="home" class="screen" hidden>
+    <header class="bar">
+      <h1 id="host">termden</h1>
+      <button id="refresh" class="icon-button" aria-label="Refresh"><span class="icon">&#xe5d5;</span></button>
+      <button id="unpair" class="icon-button" aria-label="Unpair this phone"><span class="icon">&#xe16f;</span></button>
+    </header>
+    <p id="home-error" class="error banner" role="alert"></p>
+    <div id="workspaces" class="pad"></div>
+  </section>
+
+  <section id="tile" class="screen" hidden>
+    <header class="bar">
+      <button id="back" class="icon-button" aria-label="Back"><span class="icon">&#xe5c4;</span></button>
+      <div class="title">
+        <h1 id="tile-name"></h1>
+        <p id="tile-sub"></p>
+      </div>
+      <button id="fit" class="icon-button" aria-label="Fit to width" aria-pressed="false"><span class="icon">&#xeb8e;</span></button>
+      <button id="history" class="icon-button" aria-label="Scrollback" aria-pressed="false"><span class="icon">&#xe889;</span></button>
+    </header>
+    <p id="tile-error" class="error banner" role="alert"></p>
+    <pre id="screen" tabindex="0" aria-live="off"></pre>
+    <footer class="controls">
+      <div class="keys" role="group" aria-label="Keys">
+        <button data-key="escape">Esc</button>
+        <button data-key="ctrl-c">Ctrl C</button>
+        <button data-key="tab">Tab</button>
+        <button data-key="up" aria-label="Up"><span class="icon">&#xe5d8;</span></button>
+        <button data-key="down" aria-label="Down"><span class="icon">&#xe5db;</span></button>
+        <button data-key="enter" aria-label="Enter"><span class="icon">&#xe31b;</span></button>
+        <button data-key="1">1</button>
+        <button data-key="2">2</button>
+        <button data-key="3">3</button>
+      </div>
+      <form id="say" class="say">
+        <input id="say-text" placeholder="Type, then send with Enter" autocapitalize="off" autocomplete="off" enterkeyhint="send">
+        <button class="icon-button accent" aria-label="Send"><span class="icon">&#xe163;</span></button>
+      </form>
+    </footer>
+  </section>
+
+  <script src="app.js"></script>
+</body>
+</html>

@@ -30,6 +30,28 @@ started before this feature show `restart the tile to track usage`.
 `termdenctl stats` prints the same data as JSON, and `termdenctl stats on|off`
 toggles the pane.
 
+## Phone
+
+The termden Android app (`mobile/`) shows your workspaces and tiles, a live
+view of any terminal, and lets you type, press keys and start agents. You and
+the phone share control of the same tiles. It works from any network: the PC
+and the phone both dial out to a relay (rivy-heart by default).
+
+```sh
+termdenctl remote serve     # keep running on the PC (a shell tile works; tmux keeps it alive)
+termdenctl remote pair      # QR code for the app, valid 10 minutes for one phone
+termdenctl remote devices   # paired phones; `remote revoke <name>` unpairs one
+scripts/android.sh          # build the APK into target/android/termden.apk
+```
+
+Traffic is end-to-end encrypted with [tether](https://github.com/Sylviromi/tether)
+(X3DH and the Double Ratchet, the Signal protocol primitives). The relay keeps
+no state and only sees a session code, timing and sizes; it cannot read or
+inject commands. A phone is admitted only if its key was pinned by a pairing
+code, and it may only run `ping state stats screen history send key add close
+restart activate mail-send`: no layout, reload, update or settings changes.
+Keys live in `~/.local/state/termden/remote.json` (owner-only).
+
 ## Install
 
 ```sh
@@ -258,6 +280,7 @@ crates/
     tile.rs     tile chrome and drop zones
     terminal.rs terminal grid renderer + demo buffers
     widgets.rs  dots, badges, pills, spinner
+mobile/    the Android app (Tauri 2): src-tauri/ (tether link), ui/ (plain HTML/JS)
 ```
 
 `core` holds no GPUI types so the daemon, CLI and MCP server can reuse the same

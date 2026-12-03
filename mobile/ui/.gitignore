@@ -1,0 +1,5 @@
+# Copied from crates/app/assets/fonts by scripts/android.sh.
+mono.ttf
+mono-symbols.ttf
+sans.ttf
+sans-medium.ttf
