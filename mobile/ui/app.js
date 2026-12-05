@@ -62,7 +62,11 @@ function applyTheme(id) {
 }
 applyTheme(localStorage.getItem("theme") || "mocha");
 
-function openThemePicker() {
+// `fromSettings`: swapping straight from the settings popup replaces its
+// history entry instead of back()-then-push(), since history.back() fires
+// its popstate asynchronously; pushing a new state first and letting that
+// stale popstate land afterwards closed the picker it had just opened.
+function openThemePicker(fromSettings) {
   const cur = localStorage.getItem("theme") || "mocha";
   $("theme-options").replaceChildren(
     ...THEMES.map((id) => {
@@ -82,7 +86,8 @@ function openThemePicker() {
     }),
   );
   $("theme-picker").hidden = false;
-  history.pushState({ themePicker: true }, "");
+  if (fromSettings) history.replaceState({ themePicker: true }, "");
+  else history.pushState({ themePicker: true }, "");
 }
 function closeThemePicker() {
   if ($("theme-picker").hidden) return;
@@ -90,8 +95,8 @@ function closeThemePicker() {
   if (history.state?.themePicker) history.back();
 }
 $("theme-open").onclick = () => {
-  closeSettings();
-  openThemePicker();
+  $("settings-picker").hidden = true;
+  openThemePicker(true);
 };
 $("theme-close").onclick = closeThemePicker;
 $("theme-picker").onclick = (event) => {
