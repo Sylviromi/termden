@@ -167,6 +167,7 @@ input:focus, textarea:focus { border-color: var(--blue); }
 .harness .chev { color: var(--overlay); }
 .tag { font-size: 11px; font-weight: 600; color: var(--mauve); background: var(--surface0); border-radius: 999px; padding: 1px 8px; }
 .unread { font-size: 11px; font-weight: 600; color: var(--crust); background: var(--yellow); border-radius: 999px; padding: 1px 7px; }
+.harness .name .icon.muted { font-size: 15px; color: var(--overlay); }
 .dot { width: 10px; height: 10px; border-radius: 50%; flex: none; background: var(--overlay); }
 .dot.working { background: var(--blue); }
 .dot.needs-input { background: var(--yellow); }
@@ -190,12 +191,21 @@ input:focus, textarea:focus { border-color: var(--blue); }
 }
 #screen.fit { white-space: pre-wrap; word-break: break-all; }
 .controls { background: var(--mantle); border-top: 1px solid var(--surface0); padding: 8px; display: flex; flex-direction: column; gap: 8px; }
-.say { display: flex; gap: 8px; position: relative; }
-#say-go { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+.say { display: flex; gap: 8px; position: relative; align-items: flex-end; }
+#say-go { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; flex: none; }
 #say-go.interrupt { background: var(--red); }
 .send-menu { position: absolute; right: 0; bottom: calc(100% + 8px); padding: 6px; background: var(--surface0); border-radius: var(--radius); box-shadow: 0 6px 20px rgb(0 0 0 / 0.45); z-index: 5; }
 .send-menu button { min-height: 44px; padding: 0 16px; background: transparent; color: var(--text); font-weight: 600; white-space: nowrap; }
-.say input { flex: 1; min-width: 0; }
+.say textarea#say-text {
+  flex: 1;
+  min-width: 0;
+  font: 15px "Noto Sans", sans-serif;
+  resize: none;
+  max-height: 140px;
+  overflow-y: auto;
+  word-break: normal;
+  overflow-wrap: anywhere;
+}
 
 /* Scanning: the camera preview sits behind a transparent page. */
 html.scanning, html.scanning body { background: transparent; }
@@ -212,6 +222,8 @@ html.scanning .screen { display: none !important; }
 .theme-picker-head { display: flex; align-items: center; gap: 8px; }
 .theme-picker-head h2 { flex: 1; margin: 0; font-size: 16px; }
 .theme-options { display: flex; flex-direction: column; gap: 8px; overflow-y: auto; }
+.plans:empty { display: none; }
+.plan-limit { margin: 0 0 6px; font-size: 13px; color: var(--subtext); }
 .theme-option { justify-content: flex-start; gap: 12px; width: 100%; background: var(--base); }
 .theme-option.selected { outline: 2px solid var(--blue); outline-offset: -2px; }
 .theme-swatch { display: flex; width: 56px; height: 28px; flex: none; border-radius: 8px; overflow: hidden; }

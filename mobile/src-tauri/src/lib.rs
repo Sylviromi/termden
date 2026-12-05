@@ -295,6 +295,41 @@ fn set_visible(visible: State<Visible>, on: bool) {
     visible.0.store(on, std::sync::atomic::Ordering::Relaxed);
 }
 
+/// Harness ids `watch` skips when posting status alerts (the agent finished,
+/// errored or needs input); unrelated to the PC's own mail-kind muting.
+#[derive(Default)]
+struct Muted(Mutex<std::collections::HashSet<u64>>);
+
+fn muted_file(app: &AppHandle) -> R<PathBuf> {
+    let dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
+    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    Ok(dir.join("muted.json"))
+}
+
+fn load_muted(app: &AppHandle) -> std::collections::HashSet<u64> {
+    muted_file(app)
+        .ok()
+        .and_then(|p| fs::read(p).ok())
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default()
+}
+
+#[tauri::command]
+fn set_muted(app: AppHandle, muted: State<Muted>, harness: u64, value: bool) -> R<()> {
+    let mut set = muted.0.lock().unwrap();
+    if value {
+        set.insert(harness);
+    } else {
+        set.remove(&harness);
+    }
+    fs::write(muted_file(&app)?, serde_json::to_vec(&*set).map_err(|e| e.to_string())?).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn muted_list(muted: State<Muted>) -> Vec<u64> {
+    muted.0.lock().unwrap().iter().copied().collect()
+}
+
 /// The harness of the alert the user tapped (0: none).
 #[tauri::command(async)]
 fn take_opened(app: AppHandle) -> R<u64> {
@@ -346,8 +381,12 @@ fn watch(app: AppHandle) {
             let statuses = agents.iter().map(|h| (h["id"].as_u64().unwrap_or(0), h["status"].as_str().unwrap_or("").to_string())).collect();
             let hidden = !app.state::<Visible>().0.load(std::sync::atomic::Ordering::Relaxed);
             if let (Some((before, seen)), true) = (&last, hidden) {
+                let muted = app.state::<Muted>().0.lock().unwrap().clone();
                 for h in &agents {
                     let id = h["id"].as_u64().unwrap_or(0);
+                    if muted.contains(&id) {
+                        continue;
+                    }
                     let name = h["name"].as_str().unwrap_or("An agent");
                     let what = h["agent_title"].as_str().or(h["title"].as_str()).unwrap_or("").to_string();
                     let was = before.get(&id).map(String::as_str);
@@ -387,7 +426,10 @@ struct Android(tauri::plugin::PluginHandle<tauri::Wry>);
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let builder = tauri::Builder::default().manage(Conn::default()).manage(Visible::default());
+    let builder = tauri::Builder::default()
+        .manage(Conn::default())
+        .manage(Visible::default())
+        .manage(Muted::default());
     #[cfg(mobile)]
     let builder = builder.plugin(tauri_plugin_barcode_scanner::init()).plugin(
         tauri::plugin::Builder::<tauri::Wry, ()>::new("termden")
@@ -399,6 +441,7 @@ pub fn run() {
     );
     builder
         .setup(|app| {
+            *app.state::<Muted>().0.lock().unwrap() = load_muted(&app.handle());
             watch(app.handle().clone());
             Ok(())
         })
@@ -410,7 +453,9 @@ pub fn run() {
             update_available,
             update,
             set_visible,
-            take_opened
+            take_opened,
+            set_muted,
+            muted_list
         ])
         .run(tauri::generate_context!())
         .expect("error while running termden mobile");

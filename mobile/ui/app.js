@@ -89,10 +89,44 @@ function closeThemePicker() {
   $("theme-picker").hidden = true;
   if (history.state?.themePicker) history.back();
 }
-$("theme-open").onclick = openThemePicker;
+$("theme-open").onclick = () => {
+  closeSettings();
+  openThemePicker();
+};
 $("theme-close").onclick = closeThemePicker;
 $("theme-picker").onclick = (event) => {
   if (event.target === $("theme-picker")) closeThemePicker();
+};
+
+// Settings: a popup, like the theme picker, holding what used to be three
+// separate header buttons, plus the account-wide plan limits (the window
+// must be open on the PC for these; quietly empty otherwise, like the tile's
+// own context reading).
+async function openSettings() {
+  $("settings-picker").hidden = false;
+  history.pushState({ settings: true }, "");
+  try {
+    const json = JSON.parse(await call("stats"));
+    $("settings-plans").replaceChildren(
+      ...(json.plans ?? []).flatMap((plan) =>
+        plan.limits.map((limit) =>
+          el("p", { className: "plan-limit", textContent: `${plan.name} ${limit.label}: ${Math.round(limit.used_percent)}% used` }),
+        ),
+      ),
+    );
+  } catch {
+    $("settings-plans").replaceChildren();
+  }
+}
+function closeSettings() {
+  if ($("settings-picker").hidden) return;
+  $("settings-picker").hidden = true;
+  if (history.state?.settings) history.back();
+}
+$("settings-open").onclick = openSettings;
+$("settings-close").onclick = closeSettings;
+$("settings-picker").onclick = (event) => {
+  if (event.target === $("settings-picker")) closeSettings();
 };
 
 // Pairing
@@ -153,6 +187,7 @@ $("scan").onclick = async () => {
 
 $("unpair").onclick = async () => {
   if (!confirm("Unpair this phone? You will need a new pairing code from the PC.")) return;
+  closeSettings();
   stop();
   await invoke("forget");
   state = null;
@@ -198,7 +233,7 @@ function renderHome() {
             "div",
             { className: "tiles" },
             ...(ws.harnesses.length
-              ? ws.harnesses.map(harnessRow)
+              ? ws.harnesses.map((h) => harnessRow(h, ws.id))
               : [el("p", { className: "empty", textContent: "No tiles yet." })]),
           ),
           el(
@@ -260,9 +295,68 @@ async function closeHarness(h) {
   }
 }
 
-// Holding a tile row closes it directly, like holding Send offers to
-// interrupt: a long press is a second, deliberate action, not a mistap.
-function harnessRow(h) {
+async function putAwayWorkspace(ws) {
+  try {
+    await call(`unload ${ws}`);
+    if (await refreshState()) renderHome();
+  } catch (e) {
+    $("home-error").textContent = errText(e);
+  }
+}
+
+// Which harnesses have their status alerts (finished/needs-input/error)
+// muted on this phone; kept natively (`set_muted`/`muted_list`), since the
+// watch thread that posts alerts runs outside the webview.
+let mutedIds = new Set();
+async function refreshMuted() {
+  try {
+    mutedIds = new Set(await invoke("muted_list"));
+  } catch {
+    mutedIds = new Set();
+  }
+}
+async function toggleMute(h) {
+  const muted = !mutedIds.has(h.id);
+  try {
+    await invoke("set_muted", { harness: h.id, value: muted });
+  } catch (e) {
+    $("home-error").textContent = errText(e);
+  }
+  await refreshMuted();
+  renderHome();
+}
+
+// Holding a tile row offers put away (its workspace), muting and closing,
+// instead of just closing, like holding Send offers to interrupt: a long
+// press is a second, deliberate action, not a mistap.
+async function openHarnessMenu(h, ws) {
+  await refreshMuted();
+  $("harness-menu-name").textContent = h.name;
+  const action = (label, fn) =>
+    el(
+      "button",
+      { className: "theme-option", onclick: () => { closeHarnessMenu(); fn(); } },
+      el("span", { className: "theme-name", textContent: label }),
+    );
+  $("harness-menu-options").replaceChildren(
+    action("Put away workspace", () => putAwayWorkspace(ws)),
+    action(mutedIds.has(h.id) ? "Unmute notifications" : "Mute notifications", () => toggleMute(h)),
+    action("Close", () => closeHarness(h)),
+  );
+  $("harness-menu").hidden = false;
+  history.pushState({ harnessMenu: true }, "");
+}
+function closeHarnessMenu() {
+  if ($("harness-menu").hidden) return;
+  $("harness-menu").hidden = true;
+  if (history.state?.harnessMenu) history.back();
+}
+$("harness-menu-close").onclick = closeHarnessMenu;
+$("harness-menu").onclick = (event) => {
+  if (event.target === $("harness-menu")) closeHarnessMenu();
+};
+
+function harnessRow(h, ws) {
   const sub = h.agent_title || h.title || (h.kind === "shell" ? "shell" : h.status);
   let held = false;
   let holdTimer = null;
@@ -281,7 +375,7 @@ function harnessRow(h) {
         held = false;
         holdTimer = setTimeout(() => {
           held = true;
-          closeHarness(h);
+          openHarnessMenu(h, ws);
         }, 450);
       },
       onpointerup: () => clearTimeout(holdTimer),
@@ -299,6 +393,7 @@ function harnessRow(h) {
         h.name,
         h.tag ? el("span", { className: "tag", textContent: h.tag }) : null,
         h.unread ? el("span", { className: "unread", textContent: `${h.unread} mail` }) : null,
+        mutedIds.has(h.id) ? el("span", { className: "icon muted", title: "Notifications muted", textContent: String.fromCodePoint(0xe7f6) }) : null,
       ),
       el("div", { className: "sub", textContent: sub }),
     ),
@@ -325,6 +420,7 @@ async function goHome() {
   stop();
   tile = null;
   show("home");
+  await refreshMuted();
   const tick = async () => {
     if (await refreshState()) {
       renderHome();
@@ -336,7 +432,10 @@ async function goHome() {
   await tick();
 }
 
-$("refresh").onclick = goHome;
+$("refresh").onclick = () => {
+  closeSettings();
+  goHome();
+};
 
 // Tile: chat (agents) or the coloured terminal (for debugging), and typing
 
@@ -347,6 +446,7 @@ let chatEtag = "-"; // the PC's tag for the turns shown, so unchanged ones are n
 let chatTurns = [];
 const images = new Map(); // image key -> data URL, fetched once
 const opened = new Set(); // keys of the thinking and tool turns the user opened
+const expandedMsgs = new Set(); // keys of long assistant messages the user expanded
 let chatAtEnd = true; // images load late: keep the end in view if it was
 $("chat").onscroll = () => (chatAtEnd = nearBottom($("chat")));
 // Tapping a message or a "Show more" button would otherwise blur the input
@@ -356,10 +456,26 @@ $("chat").addEventListener("mousedown", (event) => {
   if (document.activeElement === $("say-text")) event.preventDefault();
 });
 
+// Context used: read from `stats` (the same figures the PC's own stats pane
+// shows), not counted here; null while the PC window is closed or the agent
+// is untracked, so it is simply left off rather than shown as 0%.
+let tileContextPercent = null;
+async function pollStats(id) {
+  try {
+    const json = JSON.parse(await call("stats"));
+    tileContextPercent = json.workspaces
+      ?.flatMap((ws) => ws.agents ?? [])
+      .find((a) => a.id === id)?.context_percent ?? null;
+  } catch {
+    tileContextPercent = null;
+  }
+}
+
 function renderTileHead() {
   const h = harnessById(tile);
   $("tile-name").textContent = h ? h.name : `#${tile}`;
-  $("tile-sub").textContent = h ? [h.status, h.agent_title || h.title].filter(Boolean).join(", ") : "closed";
+  const ctx = tileContextPercent != null ? `${Math.round(tileContextPercent)}% context` : null;
+  $("tile-sub").textContent = h ? [h.status, h.agent_title || h.title, ctx].filter(Boolean).join(", ") : "closed";
   $("tabs").hidden = !h || h.kind === "shell";
 }
 
@@ -433,7 +549,11 @@ function turnNode(turn, id) {
   if (turn.role === "thinking") {
     return foldable(turn, "thinking", [el("span", { textContent: "Thinking" })], el("div", { className: "thought" }, markdown(turn.text)));
   }
-  const node = el("div", { className: `msg ${turn.role}` });
+  const expandKey = turn.text.slice(0, 200);
+  const node = el("div", {
+    className: `msg ${turn.role}${turn.role === "assistant" && expandedMsgs.has(expandKey) ? " expanded" : ""}`,
+  });
+  node.dataset.expandKey = expandKey;
   if (turn.role === "user") node.textContent = turn.text;
   else node.append(el("div", { className: "msg-body" }, markdown(turn.text)));
   node.append(...shots);
@@ -524,6 +644,7 @@ function renderChat() {
       const more = el("button", { type: "button", className: "show-more", textContent: "Show more" });
       more.onclick = () => {
         const before = chat.scrollHeight;
+        expandedMsgs.add(msg.dataset.expandKey);
         msg.classList.add("expanded");
         more.remove();
         chat.scrollTop += chat.scrollHeight - before;
@@ -618,6 +739,7 @@ function openTile(id) {
   $("history").setAttribute("aria-pressed", "false");
   $("screen").textContent = "";
   $("chat").textContent = "";
+  tileContextPercent = null;
   renderTileHead();
   show("tile");
   history.pushState({ tile: id }, "");
@@ -631,7 +753,12 @@ function openTile(id) {
     await poll();
     if (Date.now() - last > STATE_EVERY) {
       last = Date.now();
+      const h2 = harnessById(id);
       if (await refreshState()) renderTileHead();
+      if (h2 && h2.kind !== "shell") {
+        await pollStats(id);
+        if (tile === id) renderTileHead();
+      }
       openTapped();
     }
     if (tile === id) timer = setTimeout(tick, mode === "chat" ? CHAT_EVERY : SCREEN_EVERY);
@@ -727,6 +854,8 @@ window.addEventListener("popstate", () => {
   if (scanning) cancelScan();
   else if (!lightbox.hidden) lightbox.hidden = true;
   else if (!$("theme-picker").hidden) $("theme-picker").hidden = true;
+  else if (!$("settings-picker").hidden) $("settings-picker").hidden = true;
+  else if (!$("harness-menu").hidden) $("harness-menu").hidden = true;
   else if (tile !== null) goHome();
 });
 $("back").onclick = () => history.back();
@@ -777,6 +906,7 @@ async function say(interrupt) {
   const text = $("say-text").value.replace(/[\r\n]+/g, " ").trim();
   $("say-text").value = "";
   updateSendButton();
+  growSayText();
   const h = harnessById(tile);
   // Esc stops the turn (opencode wants it twice), as urgent mail does; only
   // while working, since Esc would answer a waiting dialog.
@@ -819,7 +949,19 @@ function updateSendButton() {
   $("say-go").setAttribute("aria-label", interrupting ? "Stop the agent" : "Send, hold to interrupt");
   $("say-go").querySelector(".icon").textContent = String.fromCodePoint(interrupting ? 0xe047 : 0xe163);
 }
-$("say-text").oninput = updateSendButton;
+
+// Grows with the text up to a limit, like Signal, so editing older lines
+// does not need to happen inside a one-line sliver; the textarea itself
+// scrolls past that limit.
+function growSayText() {
+  const t = $("say-text");
+  t.style.height = "auto";
+  t.style.height = `${t.scrollHeight}px`;
+}
+$("say-text").oninput = () => {
+  updateSendButton();
+  growSayText();
+};
 
 // Holding Send offers to interrupt the agent first; only meaningful with
 // text typed, since with none, a tap already interrupts.
