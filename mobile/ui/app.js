@@ -683,13 +683,16 @@ async function pollChat() {
     const screen = await call(`screen ${id}`);
     if (tile !== id) return;
     const { options, question } = promptOptions(screen);
+    const oc = options.length ? null : opencodePermission(screen);
     const tail = screen.split("\n").filter((l) => l.trim()).slice(-8).join("\n");
-    $("ask-question").textContent = options.length ? question : tail;
+    $("ask-question").textContent = options.length ? question : oc ? oc.question : tail;
     const choice = (label, ...lines) => el("button", { onclick: () => act(...lines) }, label);
     $("ask-options").replaceChildren(
       ...(options.length
         ? options.map((o) => choice(o.label, `send ${id} ${o.n}`))
-        : [choice("Confirm", `key ${id} enter`), choice("Cancel", `key ${id} escape`)]),
+        : oc
+          ? oc.options.map((o) => choice(o.label, `key ${id} ${o.keys.join(" ")}`))
+          : [choice("Confirm", `key ${id} enter`), choice("Cancel", `key ${id} escape`)]),
     );
   }
 }
@@ -722,6 +725,55 @@ function promptOptions(screen) {
   const top = above.findLastIndex((l) => rule.test(l));
   const question = above.slice(top + 1).filter((l) => l.trim()).slice(-6);
   return { options, question: question.map((l) => l.trim()).join("\n") };
+}
+
+// opencode's permission prompt has no numbers to type: a single row of
+// button-like labels ("Allow once   Always allow   Reject"), picked with
+// Left/Right and Enter, identified by opencode's own hint text at the end of
+// that row. Without this, it fell through to a raw terminal dump and a
+// generic Confirm/Cancel that could not reach "Always allow" at all.
+// Which option is already highlighted is not visible in plain (uncoloured)
+// text, so every pick first goes all the way left (navigation clamps at the
+// first option, it does not wrap) before stepping right to the one wanted.
+function opencodePermission(screen) {
+  const lines = screen.split("\n").map((l) => l.replace(/[│┃║╭╮╰╯]/g, "").trimEnd());
+  // A narrow tile wraps the hints onto their own line below the labels
+  // instead of sharing the labels' line; the hints are found either way,
+  // and the labels come from whichever of those two lines actually has them.
+  const hintRow = lines.findIndex((l) => /select/i.test(l) && /enter\s+confirm\s*$/i.test(l.trim()));
+  if (hintRow < 0) return null;
+  const stripHints = (l) =>
+    l
+      .replace(/ctrl\+f\s+fullscreen/gi, "")
+      .replace(/⇆\s*select/gi, "")
+      .replace(/enter\s+confirm/gi, "")
+      .trim();
+  let labelRow = hintRow;
+  let rest = stripHints(lines[hintRow]);
+  if (!rest) {
+    labelRow = hintRow - 1;
+    while (labelRow >= 0 && !lines[labelRow].trim()) labelRow--;
+    rest = labelRow >= 0 ? lines[labelRow].trim() : "";
+  }
+  const labels = rest.split(/\s{2,}/).map((s) => s.trim()).filter(Boolean);
+  if (labels.length < 2) return null;
+  const options = labels.map((label, i) => ({
+    label,
+    keys: [...Array(labels.length).fill("left"), ...Array(i).fill("right"), "enter"],
+  }));
+  const question = [];
+  let gap = 0;
+  for (let i = labelRow - 1; i >= 0 && question.length < 4; i--) {
+    if (!lines[i].trim()) {
+      // One blank line separates "Permission required" from the command;
+      // two means the box above it ended.
+      if (question.length && ++gap > 1) break;
+      continue;
+    }
+    gap = 0;
+    question.unshift(lines[i].trim());
+  }
+  return { options, question: question.join("\n") };
 }
 
 
