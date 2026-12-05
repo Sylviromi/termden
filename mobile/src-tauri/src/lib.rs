@@ -235,29 +235,87 @@ struct Offer {
     sha256: String,
 }
 
+/// Bytes read and total (0: unknown) for the APK download in progress, so
+/// the UI can show real numbers instead of a static "Downloading..." and
+/// tell "still going" from "stuck" apart.
+#[derive(Default)]
+struct DownloadProgress(Mutex<(u64, u64)>);
+
+#[tauri::command]
+fn download_progress(progress: State<DownloadProgress>) -> (u64, u64) {
+    *progress.0.lock().unwrap()
+}
+
 /// GET from the update folder Caddy serves on the relay's host
 /// (`http://<relay host>/termden/`). Plain HTTP: the APK is checked against
 /// `build.json` here and against this app's signing key by Android.
-fn fetch(app: &AppHandle, name: &str) -> R<Vec<u8>> {
+///
+/// A connect timeout and a short per-read timeout bound every phase: a dead
+/// link used to look identical to a slow one for up to 120s with no
+/// feedback. `progress`, when given, is updated as the body streams in.
+fn fetch(app: &AppHandle, name: &str, progress: Option<&State<DownloadProgress>>) -> R<Vec<u8>> {
     use std::io::Write;
+    use std::net::ToSocketAddrs;
     let p = load(app)?.ok_or("not paired")?;
-    let host = p.relay.rsplit_once(':').map_or(p.relay.as_str(), |(host, _)| host);
-    let mut stream = std::net::TcpStream::connect((host, 80)).map_err(|e| format!("update server: {e}"))?;
-    stream.set_read_timeout(Some(Duration::from_secs(120))).map_err(|e| e.to_string())?;
-    write!(stream, "GET /termden/{name} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n").map_err(|e| e.to_string())?;
-    let mut reply = Vec::new();
-    stream.read_to_end(&mut reply).map_err(|e| format!("update server: {e}"))?;
-    let end = reply.windows(4).position(|w| w == b"\r\n\r\n").ok_or("bad reply from the update server")?;
-    let status = String::from_utf8_lossy(&reply[..end]).lines().next().unwrap_or_default().to_string();
+    let host = p.relay.rsplit_once(':').map_or(p.relay.as_str(), |(host, _)| host).to_string();
+    let addr = (host.as_str(), 80)
+        .to_socket_addrs()
+        .map_err(|e| format!("could not resolve the update server: {e}"))?
+        .next()
+        .ok_or("could not resolve the update server")?;
+    let mut stream = std::net::TcpStream::connect_timeout(&addr, Duration::from_secs(10))
+        .map_err(|e| format!("could not reach the update server: {e}"))?;
+    stream.set_read_timeout(Some(Duration::from_secs(20))).map_err(|e| e.to_string())?;
+    write!(stream, "GET /termden/{name} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n")
+        .map_err(|e| format!("could not reach the update server: {e}"))?;
+
+    let mut buf = Vec::new();
+    let mut chunk = [0u8; 64 * 1024];
+    let header_end = loop {
+        let n = stream
+            .read(&mut chunk)
+            .map_err(|e| format!("update server stopped responding (no data for 20s): {e}"))?;
+        if n == 0 {
+            return Err("update server closed the connection before sending a reply".into());
+        }
+        buf.extend_from_slice(&chunk[..n]);
+        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+            break pos;
+        }
+    };
+    let head = String::from_utf8_lossy(&buf[..header_end]).into_owned();
+    let mut lines = head.lines();
+    let status = lines.next().unwrap_or_default().to_string();
     if !status.starts_with("HTTP/1.1 200") {
         return Err(format!("update server: {status}"));
     }
-    Ok(reply.split_off(end + 4))
+    let total: u64 = lines
+        .find_map(|l| l.split_once(':').filter(|(k, _)| k.eq_ignore_ascii_case("content-length")))
+        .and_then(|(_, v)| v.trim().parse().ok())
+        .unwrap_or(0);
+
+    let mut body = buf.split_off(header_end + 4);
+    if let Some(progress) = progress {
+        *progress.0.lock().unwrap() = (body.len() as u64, total);
+    }
+    while total == 0 || (body.len() as u64) < total {
+        let n = stream
+            .read(&mut chunk)
+            .map_err(|e| format!("update server stopped responding (no data for 20s): {e}"))?;
+        if n == 0 {
+            break;
+        }
+        body.extend_from_slice(&chunk[..n]);
+        if let Some(progress) = progress {
+            *progress.0.lock().unwrap() = (body.len() as u64, total);
+        }
+    }
+    Ok(body)
 }
 
 fn offer(app: &AppHandle) -> R<Option<Offer>> {
     let newer = |o: &Offer| o.abi == std::env::consts::ARCH && o.build > BUILD.parse().unwrap_or(0);
-    Ok(serde_json::from_slice::<Offer>(&fetch(app, "build.json")?).ok().filter(newer))
+    Ok(serde_json::from_slice::<Offer>(&fetch(app, "build.json", None)?).ok().filter(newer))
 }
 
 /// The newer build the update server has for this phone, if any.
@@ -269,9 +327,10 @@ fn update_available(app: AppHandle) -> R<Option<u64>> {
 /// Download the newer build, check it, and hand it to Android's installer
 /// (which only accepts an APK signed with this app's key).
 #[tauri::command(async)]
-fn update(app: AppHandle) -> R<()> {
+fn update(app: AppHandle, progress: State<DownloadProgress>) -> R<()> {
+    *progress.0.lock().unwrap() = (0, 0);
     let offer = offer(&app)?.ok_or("no newer build on the update server")?;
-    let apk = fetch(&app, "termden.apk")?;
+    let apk = fetch(&app, "termden.apk", Some(&progress))?;
     if hex(&Sha256::digest(&apk)) != offer.sha256 {
         return Err("the download is corrupt; try again".into());
     }
@@ -429,7 +488,8 @@ pub fn run() {
     let builder = tauri::Builder::default()
         .manage(Conn::default())
         .manage(Visible::default())
-        .manage(Muted::default());
+        .manage(Muted::default())
+        .manage(DownloadProgress::default());
     #[cfg(mobile)]
     let builder = builder.plugin(tauri_plugin_barcode_scanner::init()).plugin(
         tauri::plugin::Builder::<tauri::Wry, ()>::new("termden")
@@ -455,7 +515,8 @@ pub fn run() {
             set_visible,
             take_opened,
             set_muted,
-            muted_list
+            muted_list,
+            download_progress
         ])
         .run(tauri::generate_context!())
         .expect("error while running termden mobile");

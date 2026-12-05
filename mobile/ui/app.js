@@ -1016,15 +1016,35 @@ async function checkUpdate() {
   }
 }
 
+// Real bytes read/total from the native download, polled while it runs, so
+// "Downloading..." is numbers that move (or, if stuck, visibly don't) instead
+// of a static word; the native side also now fails within ~20s of silence
+// with a specific reason, instead of hanging up to 120s unreadably.
+function formatMB(n) {
+  return (n / (1024 * 1024)).toFixed(1);
+}
 $("update-go").onclick = async () => {
   $("update-go").disabled = true;
-  $("update-text").textContent = "Downloading...";
+  $("update-text").textContent = "Connecting to the update server...";
+  const progressTimer = setInterval(async () => {
+    try {
+      const [read, total] = await invoke("download_progress");
+      if (read > 0) {
+        $("update-text").textContent = total
+          ? `Downloading... ${formatMB(read)} / ${formatMB(total)} MB`
+          : `Downloading... ${formatMB(read)} MB`;
+      }
+    } catch {
+      // Keep showing the last known progress.
+    }
+  }, 400);
   try {
     await invoke("update");
-    $("update-text").textContent = "Confirm the install in the dialog.";
+    $("update-text").textContent = "Downloaded. Confirm the install in the dialog.";
   } catch (e) {
     $("update-text").textContent = `Update failed: ${errText(e)}`;
   } finally {
+    clearInterval(progressTimer);
     $("update-go").disabled = false;
   }
 };
