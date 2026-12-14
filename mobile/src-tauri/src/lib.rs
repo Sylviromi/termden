@@ -414,7 +414,9 @@ fn take_opened(app: AppHandle) -> R<u64> {
 /// background until it is swiped away.
 fn watch(app: AppHandle) {
     std::thread::spawn(move || {
-        let mut last: Option<(std::collections::HashMap<u64, String>, usize)> = None;
+        // Statuses, and the newest inbox message seen (None: the inbox was empty).
+        let mut last: Option<(std::collections::HashMap<u64, String>, Option<serde_json::Value>)> = None;
+        let mut posted = 0i32;
         loop {
             std::thread::sleep(Duration::from_secs(10));
             if !matches!(load(&app), Ok(Some(_))) {
@@ -458,16 +460,31 @@ fn watch(app: AppHandle) {
                     };
                     alert(&app, id as i32, &title, &what, id);
                 }
-                for (n, message) in inbox.iter().enumerate().skip(*seen) {
+                for message in unseen(&inbox, seen.as_ref()) {
                     let from = message["from"].as_str().unwrap_or("An agent");
                     let text = message["text"].as_str().unwrap_or("");
-                    alert(&app, 100_000 + n as i32, &format!("Message from {from}"), text, 0);
+                    posted = posted.wrapping_add(1);
+                    alert(&app, 100_000 + posted.rem_euclid(10_000), &format!("Message from {from}"), text, 0);
                 }
             }
-            // The feed keeps its last 200 entries, so the inbox can shrink.
-            last = Some((statuses, inbox.len()));
+            last = Some((statuses, inbox.last().cloned()));
         }
     });
+}
+
+/// The inbox messages after `seen`, the newest one the last look had. The
+/// inbox is a filter over the PC's feed, which keeps only its last 200
+/// entries, so its length stops growing once full and cannot tell new
+/// messages apart; the last message seen can. If even that was trimmed away,
+/// only the newest few are posted.
+fn unseen<'a>(inbox: &'a [serde_json::Value], seen: Option<&serde_json::Value>) -> &'a [serde_json::Value] {
+    match seen {
+        None => inbox,
+        Some(seen) => match inbox.iter().rposition(|m| m == seen) {
+            Some(i) => &inbox[i + 1..],
+            None => &inbox[inbox.len().saturating_sub(3)..],
+        },
+    }
 }
 
 #[cfg_attr(not(mobile), allow(unused_variables))]
@@ -528,5 +545,14 @@ mod tests {
     fn unbase32_matches_rfc4648() {
         assert_eq!(super::unbase32("MZXW6YTBOI").unwrap(), b"foobar");
         assert_eq!(super::unbase32("mzxw"), None);
+    }
+
+    #[test]
+    fn unseen_survives_a_full_feed() {
+        let m = |t: &str| serde_json::json!({ "text": t });
+        // The feed is full: "a" fell off as "d" came in, the length stayed 3.
+        assert_eq!(super::unseen(&[m("b"), m("c"), m("d")], Some(&m("c"))), [m("d")]);
+        assert_eq!(super::unseen(&[m("b")], None), [m("b")]);
+        assert!(super::unseen(&[m("b"), m("c")], Some(&m("c"))).is_empty());
     }
 }
