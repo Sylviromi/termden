@@ -65,23 +65,26 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 
-/** What the chat lists, newest last: a turn, or a run of 2+ tool calls. */
+/** What the chat lists, newest last: a turn, or 2+ back-to-back steps
+ *  (thinking and tool calls between two messages), shown as one card. */
 private sealed interface Entry {
     data class One(val turn: Turn) : Entry
-    data class Tools(val turns: List<Turn>) : Entry
+    data class Steps(val turns: List<Turn>) : Entry
 }
+
+private val Turn.isStep get() = role == "tool" || role == "thinking"
 
 private fun entries(turns: List<Turn>): List<Entry> {
     val out = mutableListOf<Entry>()
     var i = 0
     while (i < turns.size) {
-        if (turns[i].role != "tool") {
+        if (!turns[i].isStep) {
             out += Entry.One(turns[i++])
             continue
         }
         var j = i + 1
-        while (j < turns.size && turns[j].role == "tool") j++
-        out += if (j - i > 1) Entry.Tools(turns.subList(i, j)) else Entry.One(turns[i])
+        while (j < turns.size && turns[j].isStep) j++
+        out += if (j - i > 1) Entry.Steps(turns.subList(i, j)) else Entry.One(turns[i])
         i = j
     }
     return out
@@ -135,18 +138,10 @@ private fun Chat(model: AppModel, h: Harness?, opened: MutableMap<String, Boolea
         items(list.reversed()) { entry ->
             when (entry) {
                 is Entry.One -> TurnView(model, entry.turn, opened, onImage)
-                is Entry.Tools -> {
-                    val k = "group|" + entry.turns.joinToString(",") { "${it.tool}|${it.text.take(80)}" }
-                    Column(Modifier.fillMaxWidth()) {
-                        Text(
-                            "${entry.turns.size} tool calls",
-                            Modifier.clickable { opened[k] = opened[k] != true }.padding(vertical = 4.dp),
-                            color = if (entry.turns.any { it.error }) p.red else p.mauve, fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
-                        )
-                        if (opened[k] == true) Column(Modifier.padding(start = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            for (t in entry.turns) TurnView(model, t, opened, onImage)
-                        }
-                    }
+                is Entry.Steps -> {
+                    // Keyed by the run's first step, so it stays open as more come in.
+                    val base = "steps|" + key(entry.turns.first())
+                    StepsCard(entry.turns, { opened["$base|$it"] == true }, { opened["$base|$it"] = opened["$base|$it"] != true }) { Images(model, it, onImage) }
                 }
             }
         }
@@ -186,27 +181,8 @@ private fun TurnView(model: AppModel, turn: Turn, opened: MutableMap<String, Boo
             UserBubble(turn.text)
             Images(model, turn, onImage)
         }
-        "thinking" -> Column(Modifier.fillMaxWidth().clickable { opened[k] = opened[k] != true }) {
-            Text("Thinking", color = p.overlay, fontSize = 13.sp, fontStyle = FontStyle.Italic)
-            if (opened[k] == true) Box(Modifier.padding(start = 10.dp, top = 4.dp)) { Markdown(turn.text, fontSize = 14) }
-        }
-        "tool" -> Column(Modifier.fillMaxWidth()) {
-            Row(
-                Modifier.fillMaxWidth().then(if (turn.detail != null) Modifier.clickable { opened[k] = opened[k] != true } else Modifier).padding(vertical = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Text(turn.tool ?: "tool", color = if (turn.error) p.red else p.mauve, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                Text(turn.text, color = p.subtext, fontSize = 13.sp, fontFamily = FontFamily.Monospace, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
-            if (opened[k] == true) turn.detail?.let {
-                Text(
-                    it,
-                    Modifier.fillMaxWidth().heightIn(max = 320.dp).clip(RoundedCornerShape(8.dp)).background(p.crust).verticalScroll(rememberScrollState()).padding(10.dp),
-                    fontFamily = FontFamily.Monospace, fontSize = 12.sp,
-                )
-            }
-            Images(model, turn, onImage)
-        }
+        "thinking" -> ThinkingBubble(turn, opened[k] == true) { opened[k] = opened[k] != true }
+        "tool" -> ToolBubble(turn, opened[k] == true, { opened[k] = opened[k] != true }) { Images(model, turn, onImage) }
         else -> {
             // A long answer shows its first lines; "Show more" opens the rest.
             var overflow by remember(k) { mutableStateOf(false) }
