@@ -431,8 +431,10 @@ To add one: put its Ghostty theme file name, id and display name in
   stands in for the phone when testing `remote serve` (use a throwaway
   `XDG_STATE_HOME` and a fresh headless instance).
 - The app's release build has R8 off: UniFFI's bindings reach the Rust
-  library through JNA by reflection. Pairing scans with Google's code
-  scanner (Play services: its own camera screen, no camera permission).
+  library through JNA by reflection. Pairing scans with the bundled
+  zxing-android-embedded (asks for the camera itself; its CaptureActivity is
+  overridden to follow the phone's orientation). Not Google's code scanner:
+  that one downloads a Play services module on first use, which can fail.
 - The app keeps `pairing.json` and `muted.json` in `context.dataDir`, where
   the earlier Tauri app kept them, so updating over it keeps the pairing.
 - Build the APK with `scripts/android.sh [aarch64|x86_64]` (Rust core with the
