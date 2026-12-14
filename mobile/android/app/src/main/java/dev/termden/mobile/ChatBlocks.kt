@@ -94,8 +94,13 @@ private fun ToolIcon(turn: Turn, size: Int) {
 @Composable
 private fun ThinkingMark(size: Int) {
     val p = LocalPalette.current
-    Row(Modifier.width(size.dp).height(size.dp), horizontalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterHorizontally), verticalAlignment = Alignment.CenterVertically) {
-        for (a in listOf(0.85f, 0.55f, 0.3f)) Box(Modifier.size(4.dp).clip(CircleShape).background(p.mauve.copy(alpha = a)))
+    // In the same tinted square as a tool's icon.
+    Row(
+        Modifier.size(size.dp).clip(RoundedCornerShape((size / 3.5).dp)).background(p.mauve.copy(alpha = 0.1f)),
+        horizontalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterHorizontally),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        for (a in listOf(0.8f, 0.55f, 0.3f)) Box(Modifier.size((size / 6).dp).clip(CircleShape).background(p.mauve.copy(alpha = a)))
     }
 }
 
