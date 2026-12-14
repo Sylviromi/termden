@@ -11,7 +11,10 @@
 use std::fs;
 use std::io::{ErrorKind, Read};
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -24,6 +27,8 @@ const APP: &str = "termden";
 const MAX_FRAME: usize = 16 << 20;
 /// A reply slower than this means the link is dead; the next call redials.
 const REPLY_TIMEOUT: Duration = Duration::from_secs(20);
+/// Long polls (`wait-state`, `conversation ... wait`): the PC holds them 25 s.
+const WAIT_TIMEOUT: Duration = Duration::from_secs(40);
 
 /// Kept in the app's private data dir.
 #[derive(Serialize, Deserialize)]
@@ -43,8 +48,61 @@ enum Expect<'a> {
     Pinned(&'a str),
 }
 
+/// The link to the PC. Requests go out tagged `#<id> <line>` and may overlap;
+/// one reader thread hands each tagged reply to the request waiting for it.
 #[derive(Default)]
-struct Conn(Mutex<Option<Link>>);
+struct Conn {
+    live: Mutex<Option<Live>>,
+    next: AtomicU64,
+}
+
+type Pending = Arc<Mutex<HashMap<u64, mpsc::Sender<R<Vec<u8>>>>>>;
+
+struct Live {
+    link: Arc<Link>,
+    pending: Pending,
+    /// Set when the reader stops: the next request dials again.
+    dead: Arc<AtomicBool>,
+}
+
+impl Live {
+    fn new(link: Link) -> Self {
+        // Dead links show up as replies that never come (REPLY_TIMEOUT), not
+        // as a quiet reader: the link idles between long polls.
+        let _ = link.set_read_timeout(None);
+        let live = Live { link: Arc::new(link), pending: Pending::default(), dead: Arc::default() };
+        let (link, pending, dead) = (live.link.clone(), live.pending.clone(), live.dead.clone());
+        std::thread::spawn(move || {
+            let error = loop {
+                let message = match link.recv() {
+                    Ok(message) => message,
+                    Err(e) => break format!("connection lost: {e}"),
+                };
+                match untag(&message) {
+                    Some((id, reply)) => {
+                        if let Some(tx) = pending.lock().unwrap().remove(&id) {
+                            let _ = tx.send(Ok(reply.to_vec()));
+                        }
+                    }
+                    None => break "termden on the PC is too old for this app: update it".into(),
+                }
+            };
+            dead.store(true, Ordering::Relaxed);
+            link.shutdown();
+            for (_, tx) in pending.lock().unwrap().drain() {
+                let _ = tx.send(Err(error.clone()));
+            }
+        });
+        live
+    }
+}
+
+/// `#<id> <reply>` as the id and the reply.
+fn untag(message: &[u8]) -> Option<(u64, &[u8])> {
+    let rest = message.strip_prefix(b"#")?;
+    let space = rest.iter().position(|&b| b == b' ')?;
+    Some((std::str::from_utf8(&rest[..space]).ok()?.parse().ok()?, &rest[space + 1..]))
+}
 
 #[derive(Serialize)]
 struct Paired {
@@ -167,7 +225,7 @@ fn pair(app: AppHandle, conn: State<Conn>, text: String, name: String) -> R<Pair
         identity: (hex(&dh), hex(&sign)),
     };
     fs::write(file(&app)?, serde_json::to_vec(&pairing).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
-    *conn.0.lock().unwrap() = Some(link);
+    *conn.live.lock().unwrap() = Some(Live::new(link));
     Ok(Paired { host, name })
 }
 
@@ -178,8 +236,8 @@ fn paired(app: AppHandle) -> R<Option<Paired>> {
 
 #[tauri::command(async)]
 fn forget(app: AppHandle, conn: State<Conn>) -> R<()> {
-    if let Some(link) = conn.0.lock().unwrap().take() {
-        link.shutdown();
+    if let Some(live) = conn.live.lock().unwrap().take() {
+        live.link.shutdown();
     }
     match fs::remove_file(file(&app)?) {
         Err(e) if e.kind() != ErrorKind::NotFound => Err(e.to_string()),
@@ -193,35 +251,47 @@ fn call(app: AppHandle, conn: State<Conn>, line: String) -> R<String> {
     request(&app, &conn, &line).map(|reply| String::from_utf8_lossy(&reply).into_owned())
 }
 
-/// One request over the link. Calls are serialized on the one link. A link
-/// found dead on send is redialed once; a lost reply is not retried, since the
-/// PC may already have typed the line.
+/// One request over the link; others may be in flight at the same time. A
+/// link found dead on send is redialed once; a lost reply is not retried,
+/// since the PC may already have typed the line.
 fn request(app: &AppHandle, conn: &Conn, line: &str) -> R<Vec<u8>> {
-    let mut slot = conn.0.lock().unwrap();
-    for attempt in 0..2 {
-        if slot.is_none() {
-            let p = load(app)?.ok_or("not paired")?;
-            let (link, _) = connect(&p.relay, &p.code, Expect::Pinned(&p.bundle), &identity(&p)?, &p.name, "")?;
-            *slot = Some(link);
-        }
-        let link = slot.as_ref().expect("connected above");
-        let result = match link.send(line.as_bytes()) {
-            Err(e) if attempt == 0 => Err((e, true)),
-            Err(e) => Err((e, false)),
-            Ok(()) => link.recv().map_err(|e| (e, false)),
-        };
-        match result {
-            Ok(reply) => return Ok(reply),
-            Err((e, retry)) => {
-                link.shutdown();
-                *slot = None;
-                if !retry {
-                    return Err(format!("connection lost: {e}"));
+    let id = conn.next.fetch_add(1, Ordering::Relaxed) + 1;
+    let (tx, rx) = mpsc::channel();
+    let link = {
+        let mut slot = conn.live.lock().unwrap();
+        let mut attempt = 0;
+        loop {
+            if slot.as_ref().is_none_or(|live| live.dead.load(Ordering::Relaxed)) {
+                let p = load(app)?.ok_or("not paired")?;
+                let (link, _) = connect(&p.relay, &p.code, Expect::Pinned(&p.bundle), &identity(&p)?, &p.name, "")?;
+                *slot = Some(Live::new(link));
+            }
+            let live = slot.as_ref().expect("connected above");
+            live.pending.lock().unwrap().insert(id, tx.clone());
+            match live.link.send(format!("#{id} {line}").as_bytes()) {
+                Ok(()) => break live.link.clone(),
+                Err(e) => {
+                    live.pending.lock().unwrap().remove(&id);
+                    live.link.shutdown();
+                    *slot = None;
+                    attempt += 1;
+                    if attempt == 2 {
+                        return Err(format!("connection lost: {e}"));
+                    }
                 }
             }
         }
+    };
+    let wait = if line.starts_with("wait-state") || line.ends_with(" wait") { WAIT_TIMEOUT } else { REPLY_TIMEOUT };
+    match rx.recv_timeout(wait) {
+        Ok(reply) => reply,
+        Err(RecvTimeoutError::Timeout) => {
+            // The reader then fails whatever else was waiting on this link.
+            link.shutdown();
+            Err("connection lost: the PC did not answer".into())
+        }
+        Err(RecvTimeoutError::Disconnected) => Err("connection lost".into()),
     }
-    unreachable!("the second attempt returns")
 }
 
 /// This build's number (`scripts/android.sh` sets it from the commit count).
@@ -545,6 +615,13 @@ mod tests {
     fn unbase32_matches_rfc4648() {
         assert_eq!(super::unbase32("MZXW6YTBOI").unwrap(), b"foobar");
         assert_eq!(super::unbase32("mzxw"), None);
+    }
+
+    #[test]
+    fn untag_splits_id_and_reply() {
+        assert_eq!(super::untag(b"#12 pong"), Some((12, &b"pong"[..])));
+        assert_eq!(super::untag(b"#3 "), Some((3, &b""[..])));
+        assert_eq!(super::untag(b"pong"), None);
     }
 
     #[test]
