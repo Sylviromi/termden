@@ -133,7 +133,15 @@ impl Live {
                             let _ = tx.send(Ok(reply.to_vec()));
                         }
                     }
-                    None => break "termden on the PC is too old for this app: update it".into(),
+                    // A PC without tagged requests refuses the first one as an
+                    // unknown verb, untagged.
+                    None if message.starts_with(b"error: `#") => {
+                        break "termden on the PC is too old for this app: update it".into()
+                    }
+                    None => {
+                        let text = String::from_utf8_lossy(&message);
+                        break format!("unexpected reply from the PC: {}", text.chars().take(60).collect::<String>());
+                    }
                 }
             };
             dead.store(true, Ordering::Relaxed);

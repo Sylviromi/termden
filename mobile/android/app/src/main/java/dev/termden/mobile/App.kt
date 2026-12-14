@@ -5,6 +5,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -43,9 +44,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.google.mlkit.vision.barcode.common.Barcode
-import com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions
-import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
+import com.journeyapps.barcodescanner.ScanContract
+import com.journeyapps.barcodescanner.ScanOptions
 import kotlinx.coroutines.launch
 
 @Composable
@@ -97,9 +97,10 @@ fun LinkPill(model: AppModel) {
 @Composable
 fun ErrorBanner(model: AppModel) {
     val p = LocalPalette.current
-    if (model.error.isNotEmpty()) {
+    val error = model.error.ifEmpty { model.loopError }
+    if (error.isNotEmpty()) {
         Text(
-            model.error,
+            error,
             Modifier.fillMaxWidth().background(p.mantle).padding(horizontal = 16.dp, vertical = 8.dp),
             color = p.red, fontSize = 13.sp,
         )
@@ -109,7 +110,6 @@ fun ErrorBanner(model: AppModel) {
 @Composable
 fun PairScreen(model: AppModel) {
     val p = LocalPalette.current
-    val context = LocalActivity.current
     val scope = rememberCoroutineScope()
     var text by remember { mutableStateOf("") }
     var name by remember { mutableStateOf("phone") }
@@ -123,6 +123,13 @@ fun PairScreen(model: AppModel) {
             busy = false
         }
     }
+    // The scanner asks for the camera itself; cancelling returns no contents.
+    val scanner = rememberLauncherForActivityResult(ScanContract()) { result ->
+        result.contents?.let {
+            text = it
+            pair(it)
+        }
+    }
     Column {
         Bar { Text("termden", Modifier.padding(start = 12.dp), fontSize = 18.sp, fontWeight = FontWeight.SemiBold) }
         Column(Modifier.verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -133,11 +140,14 @@ fun PairScreen(model: AppModel) {
             )
             Button(
                 onClick = {
-                    // Google's code scanner: its own camera screen, no permission needed.
-                    val options = GmsBarcodeScannerOptions.Builder().setBarcodeFormats(Barcode.FORMAT_QR_CODE).build()
-                    GmsBarcodeScanning.getClient(context ?: return@Button, options).startScan()
-                        .addOnSuccessListener { code -> code.rawValue?.let { text = it; pair(it) } }
-                        .addOnFailureListener { error = "Scanning failed: ${it.message}. Paste the text instead." }
+                    error = ""
+                    scanner.launch(
+                        ScanOptions()
+                            .setDesiredBarcodeFormats(ScanOptions.QR_CODE)
+                            .setPrompt("Point the camera at the pairing code")
+                            .setBeepEnabled(false)
+                            .setOrientationLocked(false),
+                    )
                 },
                 enabled = !busy,
                 modifier = Modifier.fillMaxWidth().height(48.dp),

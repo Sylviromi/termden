@@ -69,6 +69,7 @@ dependencies {
     implementation("androidx.activity:activity-compose:1.10.1")
     implementation("androidx.core:core-ktx:1.16.0")
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.9.1")
-    implementation("com.google.android.gms:play-services-code-scanner:16.1.0")
+    // Bundled QR scanner: works without Google Play services.
+    implementation("com.journeyapps:zxing-android-embedded:4.3.0")
     implementation("net.java.dev.jna:jna:5.17.0@aar")
 }

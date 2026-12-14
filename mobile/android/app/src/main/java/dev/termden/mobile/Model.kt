@@ -131,7 +131,10 @@ class AppModel(private val app: Termden) {
     var active by mutableStateOf(0L)
     var workspaces by mutableStateOf(listOf<Workspace>())
     var linkDown by mutableStateOf(false)
+    /** An action's error: stays until the screen changes. */
     var error by mutableStateOf("")
+    /** The push loops' error: cleared once they get through again. */
+    var loopError by mutableStateOf("")
     var muted by mutableStateOf(setOf<Long>())
 
     // The open tile.
@@ -230,6 +233,7 @@ class AppModel(private val app: Termden) {
                 try {
                     val reply = call("wait-state $etag")
                     if (!isActive) return@launch
+                    loopError = ""
                     if (reply == "same") continue
                     val cut = reply.indexOf('\n')
                     etag = reply.substring(0, cut)
@@ -240,7 +244,7 @@ class AppModel(private val app: Termden) {
                     if (tile != null && harness(tile)?.status != before) refreshPrompt()
                     checkUpdate()
                 } catch (e: Failure) {
-                    if (!e.linkLost) error = e.message ?: ""
+                    if (!e.linkLost) loopError = e.message ?: ""
                     delay(3000)
                 }
             }
@@ -254,6 +258,7 @@ class AppModel(private val app: Termden) {
                 try {
                     val reply = call("conversation $id $chatLimit $chatEtag wait")
                     if (!isActive || tile != id) return@launch
+                    loopError = ""
                     if (reply != "same") {
                         val cut = reply.indexOf('\n')
                         chatEtag = reply.substring(0, cut)
@@ -262,7 +267,7 @@ class AppModel(private val app: Termden) {
                         refreshPrompt()
                     }
                 } catch (e: Failure) {
-                    if (!e.linkLost) error = e.message ?: ""
+                    if (!e.linkLost) loopError = e.message ?: ""
                     delay(2000)
                 }
             }
