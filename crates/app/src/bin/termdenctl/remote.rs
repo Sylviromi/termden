@@ -11,14 +11,16 @@
 //! (`start`), and a lock on `remote.lock` keeps it to one per user.
 
 use std::fs;
-use std::io::{ErrorKind, Read, Write};
+use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::net::TcpStream;
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::sync::Arc;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use termden_core::HarnessKind;
@@ -48,6 +50,7 @@ const ALLOWED: &[&str] = &[
     "inbox",
     // Served by `answer` itself:
     "conversation",
+    "wait-state",
     "image",
     "models",
     "model",
@@ -56,6 +59,9 @@ const MAX_FRAME: usize = 1 << 20;
 const TOKEN_LIFETIME: u64 = 10 * 60;
 /// The relay pings a waiting host every 15 s; silence this long means the link is dead.
 const RELAY_SILENCE: Duration = Duration::from_secs(45);
+/// How long `wait-state` and `conversation ... wait` hold a request with
+/// nothing new; well under RELAY_SILENCE, and under the phone's reply timeout.
+const LONG_POLL: Duration = Duration::from_secs(25);
 
 const USAGE: &str = "\
 usage: termdenctl remote <command>
@@ -417,13 +423,36 @@ fn session(mut stream: TcpStream, keys: &HostKeys) {
         }
     };
     let key = hex(&client.identity_key);
+    let link = Arc::new(link);
     println!("{} connected", client.name);
     while let Ok(message) = link.recv() {
         // Re-read per message, so `remote revoke` cuts a live phone off.
         if !Store::load().is_ok_and(|s| s.devices.iter().any(|d| d.key == key)) {
             break;
         }
-        let line = String::from_utf8_lossy(&message);
+        let line = String::from_utf8_lossy(&message).into_owned();
+        // `#<id> <line>`: answered on its own thread, the reply tagged the same,
+        // so a slow request or a long poll holds up nothing else. The phone
+        // waits for each typing reply before sending the next, which keeps
+        // typed lines in order. Untagged lines are older apps: one at a time.
+        if let Some((id, line)) = line.strip_prefix('#').and_then(|r| r.split_once(' ')) {
+            let (link, phone, id, line) = (
+                link.clone(),
+                client.name.clone(),
+                id.to_string(),
+                line.to_string(),
+            );
+            std::thread::spawn(move || {
+                let mut reply = format!("#{id} ").into_bytes();
+                reply.extend(answer(&line));
+                log_action(&phone, &line, &reply);
+                if link.send(&reply).is_err() {
+                    println!("{phone}: reply lost");
+                    link.shutdown();
+                }
+            });
+            continue;
+        }
         let reply = answer(&line);
         log_action(&client.name, &line, &reply);
         if link.send(&reply).is_err() {
@@ -438,9 +467,10 @@ fn session(mut stream: TcpStream, keys: &HostKeys) {
 /// Actions (not the polling) and every error go to `remote.log`. Typed text
 /// is logged by length only.
 fn log_action(phone: &str, line: &str, reply: &[u8]) {
-    const POLLS: [&str; 7] = [
+    const POLLS: [&str; 8] = [
         "ping",
         "state",
+        "wait-state",
         "screen",
         "history",
         "conversation",
@@ -485,6 +515,8 @@ fn answer(line: &str) -> Vec<u8> {
         ["conversation", h] => Some(conversation(h, None, None)),
         ["conversation", h, n] => Some(conversation(h, Some(n), None)),
         ["conversation", h, n, etag] => Some(conversation(h, Some(n), Some(etag))),
+        ["conversation", h, n, etag, "wait"] => Some(wait_conversation(h, n, etag)),
+        ["wait-state", etag] => Some(wait_state(etag)),
         ["image", h, key] => Some(image(h, key)),
         ["models", h] => Some(models(h)),
         ["model", h, choice] => Some(switch_model(h, choice)),
@@ -539,6 +571,61 @@ fn conversation(harness: &str, limit: Option<&str>, etag: Option<&str>) -> Resul
         Some(old) if old == hash(&json) => "same".into(),
         Some(_) => format!("{}\n{json}", hash(&json)),
     })
+}
+
+/// `conversation` once it differs from the phone's copy, or `same` after
+/// LONG_POLL. shortcut: re-reads the transcript every second while waiting;
+/// watch the file's size and mtime instead if that shows up in the PC's load.
+fn wait_conversation(harness: &str, limit: &str, etag: &str) -> Result<String, String> {
+    let deadline = Instant::now() + LONG_POLL;
+    loop {
+        let reply = conversation(harness, Some(limit), Some(etag))?;
+        if reply != "same" || Instant::now() >= deadline {
+            return Ok(reply);
+        }
+        std::thread::sleep(Duration::from_secs(1));
+    }
+}
+
+/// What the phone shows of the state (`active`, `workspaces`), once it differs
+/// from the phone's copy (`etag`, `-` for none): the new etag, a newline and
+/// the JSON; `same` after LONG_POLL. Held on the daemon's `watch` stream, so a
+/// change is pushed the moment it happens instead of found by polling.
+fn wait_state(etag: &str) -> Result<String, String> {
+    let path = termden_core::state::control_socket();
+    let mut stream =
+        UnixStream::connect(&path).map_err(|e| format!("termden is not running ({e})"))?;
+    writeln!(stream, "watch").map_err(|e| e.to_string())?;
+    let mut reader = BufReader::new(stream);
+    let deadline = Instant::now() + LONG_POLL;
+    let mut line = String::new();
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Ok("same".into());
+        }
+        reader
+            .get_ref()
+            .set_read_timeout(Some(left))
+            .map_err(|e| e.to_string())?;
+        line.clear();
+        match reader.read_line(&mut line) {
+            Ok(0) => return Err("the termden daemon stopped".into()),
+            Ok(_) => {
+                let state: serde_json::Value =
+                    serde_json::from_str(&line).map_err(|e| e.to_string())?;
+                let json = serde_json::json!({ "active": state["active"], "workspaces": state["workspaces"] }).to_string();
+                let tag = hash(&json);
+                if tag != etag {
+                    return Ok(format!("{tag}\n{json}"));
+                }
+            }
+            Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
+                return Ok("same".into());
+            }
+            Err(e) => return Err(e.to_string()),
+        }
+    }
 }
 
 /// An image of the conversation, as a data URL, by its key.

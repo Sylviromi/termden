@@ -77,8 +77,19 @@ fn main() {
         link.remote_name(),
         link.safety_number()
     );
-    for line in &args[1..] {
+    // Tagged lines (`#<id> <line>`) are sent together; replies print as they
+    // arrive, so a quick one overtaking a long poll shows they run in parallel.
+    let (tagged, plain): (Vec<&String>, Vec<&String>) =
+        args[1..].iter().partition(|l| l.starts_with('#'));
+    for line in plain {
         println!("> {line}\n{}", call(&link, line));
+    }
+    for line in &tagged {
+        link.send(line.as_bytes()).expect("send");
+    }
+    for _ in &tagged {
+        let reply = String::from_utf8_lossy(&link.recv().expect("reply")).into_owned();
+        println!("< {}", reply.chars().take(200).collect::<String>());
     }
     link.shutdown();
 
