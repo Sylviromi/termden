@@ -1,8 +1,8 @@
 [workspace]
 resolver = "2"
 members = ["crates/core", "crates/engine", "crates/app"]
-# The phone app builds on its own with `cargo tauri android` (scripts/android.sh).
-exclude = ["mobile/src-tauri"]
+# The phone app's core builds on its own (scripts/android.sh).
+exclude = ["mobile/core"]
 
 [workspace.package]
 version = "0.11.2"

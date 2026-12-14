@@ -84,8 +84,8 @@ pub trait Alerts: Send + Sync {
     fn notify(&self, id: i32, title: String, text: String, harness: u64);
 }
 
-/// Kept in the app's private data dir (the Tauri app's dir and format, so
-/// its pairing carries over).
+/// Kept in the app's private data dir (where and as the earlier Tauri app kept
+/// it, so updating over that app keeps the pairing).
 #[derive(Serialize, Deserialize)]
 struct Pairing {
     relay: String,

@@ -15,7 +15,7 @@ android {
         applicationId = "dev.termden.mobile"
         minSdk = 26
         targetSdk = 37
-        // scripts/android.sh passes the commit count, as the Tauri builds did.
+        // scripts/android.sh passes the commit count.
         versionCode = (project.findProperty("termdenBuild") as String? ?: "1").toInt()
         versionName = "0.12.0"
         // One ABI per APK, the one the Rust core was built for.

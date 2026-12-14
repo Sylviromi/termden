@@ -1,5 +1,6 @@
 {
   "default": "icon.png",
   "android_fg": "icon-android-fg.png",
-  "android_bg": "icon-android-bg.png"
+  "android_bg": "icon-android-bg.png",
+  "android_fg_scale": 80
 }

@@ -32,8 +32,9 @@ toggles the pane.
 
 ## Phone
 
-The termden Android app (`mobile/`) shows your workspaces and tiles, a live
-view of any terminal, and lets you type, press keys and start agents. You and
+The termden Android app (`mobile/`, native: Kotlin and Jetpack Compose over a
+Rust core) shows your workspaces and agents as chats, and lets you message
+them, answer their questions, switch their model and start new ones. You and
 the phone share control of the same tiles. It works from any network: the PC
 and the phone both dial out to a relay (rivy-heart by default).
 
@@ -48,8 +49,7 @@ While the app is open (also in the background, until you swipe it away) it
 notifies you when an agent needs input, finishes, fails, or sends you a
 message (`termden_send_mail` to `user`, which also lands in the activity
 feed). Agent tiles open as a chat (your messages, replies, one line per tool call,
-and the screen's end when the agent asks something); every tile also has the
-terminal view in colour. The app updates itself: `scripts/android.sh`
+and buttons for the choices when the agent asks something). The app updates itself: `scripts/android.sh`
 uploads each phone build to rivy-heart, where Caddy serves it at
 `http://<relay host>/termden/`; the app offers it, checks its sha256 and hands
 it to Android, which only accepts an update signed with the same key (install
@@ -296,7 +296,7 @@ crates/
     tile.rs     tile chrome and drop zones
     terminal.rs terminal grid renderer + demo buffers
     widgets.rs  dots, badges, pills, spinner
-mobile/    the Android app (Tauri 2): src-tauri/ (tether link), ui/ (plain HTML/JS)
+mobile/    the Android app: core/ (Rust: tether link, alerts, updates), android/ (Compose UI)
 ```
 
 `core` holds no GPUI types so the daemon, CLI and MCP server can reuse the same

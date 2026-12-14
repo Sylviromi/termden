@@ -136,9 +136,13 @@ crates/app/                package `termden`: GPUI binary `termden` (also
   bin/termdenctl/          second binary of the same package: socket client,
                            screenshot, `mail`, `mcp` stdio server, `remote`
                            (phone bridge over tether, see Phone below)
-mobile/                    Android app (Tauri 2, own Cargo workspace, excluded
-                           from ours): src-tauri/ link + pairing, ui/ static
-                           HTML/JS/CSS. Built by scripts/android.sh
+mobile/                    Android app, built by scripts/android.sh:
+  core/                    Rust core (own Cargo workspace, excluded from
+                           ours): pairing, the link, alerts, updates; exported
+                           to Kotlin with UniFFI (`dev.termden.phone`)
+  android/                 Gradle project: Kotlin + Jetpack Compose UI
+                           (Model.kt holds the state and every action)
+  icons/                   icon sources
 scripts/headless-shot.sh    private Weston compositor + capture
 scripts/install.sh          curl | sh installer for the latest release
 .github/workflows/release.yml  tag v* -> release tarball
@@ -379,7 +383,9 @@ To add one: put its Ghostty theme file name, id and display name in
   `scripts/deploy.sh`) on rivy-heart:443, shared with Ivy Screen. Change the
   protocol in tether, tag it, then bump the tag here and in `mobile/`.
 - `remote::answer` serves some phone requests itself, off termden's UI thread:
-  `screen|history ... ansi` (tmux `capture-pane -e`), `conversation <h> [n]
+  `screen|history ... ansi` (tmux `capture-pane -e`), `prompt <h>` (the
+  question or permission prompt waiting on a tile, read off its screen by
+  `termden_core::prompt`, each choice with the control lines that pick it), `conversation <h> [n]
   [etag]` (`termden_core::conversation`: Claude transcript tail or opencode's
   `session_message`, as JSON turns with thinking, tool input/output and
   images; with an etag the reply is `same` or `<etag>\n<json>`), `image <h>
@@ -388,9 +394,10 @@ To add one: put its Ghostty theme file name, id and display name in
   daemon's `watch` stream, answers `active` + `workspaces` the moment they
   change) and `conversation <h> <n> <etag> wait` (rechecks every second).
   Both answer `same` after 25 s, under the relay's 45 s silence limit.
-- Alerts: the app's Rust `watch` thread polls `state` and `inbox` every 10 s
-  and posts what changed (needs-input, error, working to idle, new mail to
-  the user) while the page is hidden. `TermdenService` (foreground service,
+- Alerts: the core's `Phone::watch` thread polls `state` and `inbox` every
+  10 s and posts what changed (needs-input, error, working to idle, new mail
+  to the user) through the Kotlin `Alerts` callback while the app is not on
+  screen. A turn shorter than 10 s can start and end between two looks. `TermdenService` (foreground service,
   type remoteMessaging) keeps the app alive in the background and stops on
   swipe-away (`onTaskRemoved`). Mail to `user` is an activity entry
   (`log_to_user`), read by the `inbox` control verb.
@@ -398,17 +405,16 @@ To add one: put its Ghostty theme file name, id and display name in
   builds (`termden.apk`, then `build.json` with build = commit count, ABI,
   sha256) to `rivy-heart:/var/lib/termden-app`, which Caddy serves on :80 at
   `/termden/` (Caddyfile `handle_path`). The app fetches them over plain HTTP
-  from the relay's host, checks the sha256, and installs via `TermdenPlugin.kt`
-  (FileProvider + package installer); Android only accepts it when signed with
+  from the relay's host, checks the sha256, and installs via `install()` in
+  `Termden.kt` (FileProvider + package installer); Android only accepts it when signed with
   the same key. x86_64 (emulator) builds are not uploaded unless
   `TERMDEN_APP_DEST` is set.
 - Tile view: chat only (no terminal); shells are left out of the phone
-  entirely. A waiting question or permission prompt (status needs-input, a
-  Claude `AskUserQuestion` call with no answer yet, or a numbered prompt at
-  the bottom of the screen after a pick, a model switch or opening the tile,
-  since those ring no bell) shows its choices as buttons (`ui/prompts.js`
-  reads them off the plain screen; tests: `node --test mobile/tests`), else
-  Confirm and Cancel. The header's menu (also a long press on a home row)
+  entirely. A waiting question or permission prompt shows its choices as
+  buttons, from `prompt`: asked when the tile opens, its status or turns
+  change, and after a pick or a model switch (Claude's model confirm and its
+  questions ring no bell, so the PC also counts numbered choices at the very
+  bottom of the screen). The header's menu (also a long press on a home row)
   has Model (`models`/`model`), Start again (`restart`, only once the agent
   exited), mute, put away and Close. Home lists put-away (unloaded) and empty
   workspaces folded; tapping one `activate`s it. Workspaces are created by
@@ -424,12 +430,15 @@ To add one: put its Ghostty theme file name, id and display name in
 - `cargo run -p termden --example remote_join -- <pairing text> <line>...`
   stands in for the phone when testing `remote serve` (use a throwaway
   `XDG_STATE_HOME` and a fresh headless instance).
-- The app's release build has R8 off: shrinking broke ML Kit and the barcode
-  plugin (reflection), crashing on scan. The scanner runs `windowed` (camera
-  behind a transparent page) so Cancel and Back stay in our UI; it needs
-  `request_permissions` before `scan`.
-- Build the APK with `scripts/android.sh [aarch64|x86_64]`; the release key
-  is `~/.config/termden/android-release.jks` (outside the repo). Test in the
+- The app's release build has R8 off: UniFFI's bindings reach the Rust
+  library through JNA by reflection. Pairing scans with Google's code
+  scanner (Play services: its own camera screen, no camera permission).
+- The app keeps `pairing.json` and `muted.json` in `context.dataDir`, where
+  the earlier Tauri app kept them, so updating over it keeps the pairing.
+- Build the APK with `scripts/android.sh [aarch64|x86_64]` (Rust core with the
+  NDK's clang, UniFFI bindings into `app/build/generated/uniffi`, then
+  Gradle; one ABI per APK); the release key is
+  `~/.config/termden/android-release.jks` (outside the repo). Test in the
   `rhodon` AVD headless (`emulator -no-window`), never a window on the desktop.
 
 ## Gotchas (learned the hard way)
