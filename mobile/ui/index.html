@@ -30,6 +30,7 @@
   <section id="home" class="screen" hidden>
     <header class="bar">
       <h1 id="host">termden</h1>
+      <span class="link"></span>
       <button id="settings-open" class="icon-button" aria-label="Settings"><span class="icon">&#xe8b8;</span></button>
     </header>
     <p id="home-error" class="error banner" role="alert"></p>
@@ -82,17 +83,11 @@
         <h1 id="tile-name"></h1>
         <p id="tile-sub"></p>
       </div>
-      <button id="fit" class="icon-button" aria-label="Fit to width" aria-pressed="false"><span class="icon">&#xeb8e;</span></button>
-      <button id="history" class="icon-button" aria-label="Scrollback" aria-pressed="false"><span class="icon">&#xe889;</span></button>
-      <button id="close-tile" class="icon-button" aria-label="Close this agent"><span class="icon">&#xe5cd;</span></button>
+      <span class="link"></span>
+      <button id="tile-menu" class="icon-button" aria-label="Agent menu"><span class="icon">&#xe5d4;</span></button>
     </header>
-    <div id="tabs" class="tabs" role="tablist">
-      <button id="tab-chat" role="tab">Chat</button>
-      <button id="tab-term" role="tab">Terminal</button>
-    </div>
     <p id="tile-error" class="error banner" role="alert"></p>
     <div id="chat" class="chat" aria-live="off"></div>
-    <pre id="screen" tabindex="0" aria-live="off"></pre>
     <section id="ask" class="ask" hidden>
       <p>Waiting for your answer</p>
       <pre id="ask-question"></pre>
@@ -100,7 +95,7 @@
     </section>
     <footer class="controls">
       <form id="say" class="say">
-        <textarea id="say-text" rows="1" placeholder="Type, then tap Send" autocapitalize="off" autocomplete="off" autocorrect="off" enterkeyhint="enter"></textarea>
+        <textarea id="say-text" rows="1" placeholder="Message" autocapitalize="off" autocomplete="off" autocorrect="off" enterkeyhint="enter"></textarea>
         <button id="say-go" class="icon-button accent" aria-label="Send, hold to interrupt"><span class="icon">&#xe163;</span></button>
         <div id="send-menu" class="send-menu" hidden>
           <button type="button" id="send-interrupt">Interrupt and send</button>

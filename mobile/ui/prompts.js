@@ -5,11 +5,11 @@
 // The numbered choices of a question or permission prompt on an agent's
 // screen, and the lines asking it. Claude numbers its choices (`❯ 1. Yes`),
 // for its questions and its permission prompts alike; typing the number picks
-// one. Plain text, no colour escapes.
+// one. Plain text, no colour escapes. `below`: non-empty lines under them.
 function promptOptions(screen) {
   const lines = screen.split("\n").map((l) => l.replace(/[│┃║╭╮╰╯]/g, "").trimEnd());
   const option = /^\s*(?:[❯›>]\s*)?(\d{1,2})[.)]\s+(.+?)\s*$/;
-  const rule = /^\s*[─━═-]{3,}\s*$/;
+  const rule = /^\s*[─━═▔▁-]{3,}\s*$/;
   let first = -1;
   let last = -1;
   const options = [];
@@ -29,7 +29,10 @@ function promptOptions(screen) {
   const above = first < 0 ? [] : lines.slice(0, first);
   const top = above.findLastIndex((l) => rule.test(l));
   const question = above.slice(top + 1).filter((l) => l.trim()).slice(-6);
-  return { options, question: question.map((l) => l.trim()).join("\n") };
+  // Non-empty lines under the choices: a real prompt sits at the bottom, a
+  // numbered list in the agent's reply has its input box below it.
+  const below = last < 0 ? 0 : lines.slice(last + 1).filter((l) => l.trim()).length;
+  return { options, question: question.map((l) => l.trim()).join("\n"), below };
 }
 
 // opencode's permission prompt has no numbers to type: a single row of

@@ -361,7 +361,11 @@ To add one: put its Ghostty theme file name, id and display name in
   the code in `state_dir()/remote.json` (0600: host keys, pinned devices,
   pairing tokens), serves each phone on a thread and dials again. Each phone
   message is one control line, checked against `remote::ALLOWED`; the reply
-  is the control output. Keep that allowlist free of layout, reload, update,
+  is the control output. The app tags them `#<id> <line>`: each runs on its
+  own thread and the reply comes back tagged the same, so requests overlap
+  (one reader thread on the phone routes replies by id; untagged lines are
+  answered in order, for older apps). The app awaits each typing reply
+  before sending the next, which keeps typed text in order. Keep that allowlist free of layout, reload, update,
   settings and naming commands. `send`/`key` go through `Session::input`, so
   phone typing counts as human input for the mail draft guard.
 - Pairing code (QR): `TD1:<relay>/<CODE>/<base32(token, fingerprint)>`, all in
@@ -378,9 +382,12 @@ To add one: put its Ghostty theme file name, id and display name in
   `screen|history ... ansi` (tmux `capture-pane -e`), `conversation <h> [n]
   [etag]` (`termden_core::conversation`: Claude transcript tail or opencode's
   `session_message`, as JSON turns with thinking, tool input/output and
-  images; with an etag the reply is `same` or `<etag>\n<json>`, so the 1.2 s
-  poll costs little) and `image <h> <key>` (images travel as keys and are
-  fetched once).
+  images; with an etag the reply is `same` or `<etag>\n<json>`), `image <h>
+  <key>` (images travel as keys and are fetched once), and two long polls
+  that replace polling from the phone: `wait-state <etag>` (held on the
+  daemon's `watch` stream, answers `active` + `workspaces` the moment they
+  change) and `conversation <h> <n> <etag> wait` (rechecks every second).
+  Both answer `same` after 25 s, under the relay's 45 s silence limit.
 - Alerts: the app's Rust `watch` thread polls `state` and `inbox` every 10 s
   and posts what changed (needs-input, error, working to idle, new mail to
   the user) while the page is hidden. `TermdenService` (foreground service,
@@ -395,19 +402,23 @@ To add one: put its Ghostty theme file name, id and display name in
   (FileProvider + package installer); Android only accepts it when signed with
   the same key. x86_64 (emulator) builds are not uploaded unless
   `TERMDEN_APP_DEST` is set.
-- Tile view: no key bar. A waiting question or permission prompt (status
-  needs-input, or a Claude `AskUserQuestion` call with no answer yet, which
-  rings no bell) shows its numbered choices as buttons (`promptOptions` in
-  `app.js` reads them off the plain screen; a choice is typed as its digit),
-  else Confirm and Cancel. The header closes the tile (`close`, confirmed).
-  The Terminal tab is for debugging. Home lists put-away (unloaded) and empty
+- Tile view: chat only (no terminal); shells are left out of the phone
+  entirely. A waiting question or permission prompt (status needs-input, a
+  Claude `AskUserQuestion` call with no answer yet, or a numbered prompt at
+  the bottom of the screen after a pick, a model switch or opening the tile,
+  since those ring no bell) shows its choices as buttons (`ui/prompts.js`
+  reads them off the plain screen; tests: `node --test mobile/tests`), else
+  Confirm and Cancel. The header's menu (also a long press on a home row)
+  has Model (`models`/`model`), Start again (`restart`, only once the agent
+  exited), mute, put away and Close. Home lists put-away (unloaded) and empty
   workspaces folded; tapping one `activate`s it. Workspaces are created by
   the Home agent, not from the phone.
 - Chat input: a Claude prompt typed while it works is a `queue-operation`
   in the transcript (shown as a queued user turn until `remove`d mid-turn or
   `dequeue`d into a plain prompt). Holding Send offers "Interrupt and send":
   Esc (twice for opencode, like urgent mail) only while the tile is working,
-  then the text and Enter.
+  then the text and Enter. Lines of a message are joined with `ctrl-j`, a
+  newline in both Claude's and opencode's prompt.
 - The phone app redials a link that died before a send, but never resends a
   line whose reply was lost (it may already have been typed).
 - `cargo run -p termden --example remote_join -- <pairing text> <line>...`

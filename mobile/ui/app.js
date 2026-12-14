@@ -4,21 +4,39 @@ const { invoke } = window.__TAURI__.core;
 const $ = (id) => document.getElementById(id);
 // Plugin errors arrive as objects, Rust ones as strings.
 const errText = (e) => (typeof e === "string" ? e : e?.message ?? JSON.stringify(e));
+// A link that is down shows as a dot in the headers, not as an error banner:
+// requests redial on their own.
+const LINK_LOST = /^(connection lost|cannot reach the relay|PC offline|PC did not answer)/;
+function setLink(up, why) {
+  for (const node of document.querySelectorAll(".link")) {
+    node.classList.toggle("down", !up);
+    node.textContent = up ? "" : "Reconnecting";
+    node.title = up ? "Connected" : why;
+  }
+}
 // Control errors come back as text; surface them as exceptions.
 async function call(line) {
-  const reply = await invoke("call", { line });
+  let reply;
+  try {
+    reply = await invoke("call", { line });
+  } catch (e) {
+    if (LINK_LOST.test(errText(e))) setLink(false, errText(e));
+    throw e;
+  }
+  setLink(true);
   if (reply.startsWith("error: ")) throw reply.slice(7);
   return reply;
 }
+const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
+// Errors worth a banner; a lost link already shows in the header.
+const showError = (id, e) => !LINK_LOST.test(errText(e)) && ($(id).textContent = errText(e));
 
-const KINDS = [["claude", "Claude"], ["opencode", "opencode"], ["shell", "Shell"]];
-const STATE_EVERY = 3000;
-const SCREEN_EVERY = 350;
+// Shells have no chat, so the phone leaves them out.
+const KINDS = [["claude", "Claude"], ["opencode", "opencode"]];
+const agents = (ws) => ws.harnesses.filter((h) => h.kind !== "shell");
 
 let state = null;
 let tile = null; // harness id shown in the tile screen
-let showHistory = false;
-let timer = null;
 
 function show(screen) {
   for (const s of ["pair", "home", "tile"]) $(s).hidden = s !== screen;
@@ -142,6 +160,7 @@ async function pair(text) {
   try {
     const paired = await invoke("pair", { text, name: $("pair-name").value });
     $("host").textContent = paired.host;
+    stateLoop();
     goHome();
   } catch (e) {
     $("pair-error").textContent = errText(e);
@@ -193,7 +212,8 @@ $("scan").onclick = async () => {
 $("unpair").onclick = async () => {
   if (!confirm("Unpair this phone? You will need a new pairing code from the PC.")) return;
   closeSettings();
-  stop();
+  stateGen++;
+  stopChat();
   await invoke("forget");
   state = null;
   show("pair");
@@ -201,16 +221,34 @@ $("unpair").onclick = async () => {
 
 // Home: workspaces and their tiles
 
-async function refreshState() {
-  try {
-    state = JSON.parse(await call("state"));
-    $("home-error").textContent = "";
-    $("tile-error").textContent = "";
-    return true;
-  } catch (e) {
-    $("home-error").textContent = errText(e);
-    $("tile-error").textContent = errText(e);
-    return false;
+// The PC pushes the state: `wait-state` returns as soon as it differs from
+// the copy here (its etag), or `same` after a while with no change.
+let stateEtag = "-";
+let stateGen = 0;
+async function stateLoop() {
+  const gen = ++stateGen;
+  stateEtag = "-";
+  while (gen === stateGen) {
+    try {
+      const reply = await call(`wait-state ${stateEtag}`);
+      if (gen !== stateGen) return;
+      $("home-error").textContent = "";
+      if (reply === "same") continue;
+      const cut = reply.indexOf("\n");
+      stateEtag = reply.slice(0, cut);
+      state = JSON.parse(reply.slice(cut + 1));
+      if (tile === null) renderHome();
+      else {
+        renderTileHead();
+        if (chatKey(harnessById(tile)) !== lastChat) renderChat();
+        updateAsk();
+      }
+      checkUpdate();
+    } catch (e) {
+      if (gen !== stateGen) return;
+      showError("home-error", e);
+      await sleep(3000);
+    }
   }
 }
 
@@ -219,7 +257,7 @@ function renderHome() {
   if (!state) return;
   // Put away (unloaded) or empty workspaces fold into one list; tapping one
   // loads it. New workspaces come from the Home agent, not from here.
-  const shown = (ws) => !ws.unloaded && (ws.harnesses.length || ws.id === state.active);
+  const shown = (ws) => !ws.unloaded && (agents(ws).length || ws.id === state.active);
   const away = state.workspaces.filter((ws) => !shown(ws));
   list.replaceChildren(
     ...state.workspaces
@@ -237,9 +275,9 @@ function renderHome() {
           el(
             "div",
             { className: "tiles" },
-            ...(ws.harnesses.length
-              ? ws.harnesses.map((h) => harnessRow(h, ws.id))
-              : [el("p", { className: "empty", textContent: "No tiles yet." })]),
+            ...(agents(ws).length
+              ? agents(ws).map((h) => harnessRow(h, ws.id))
+              : [el("p", { className: "empty", textContent: "No agents yet." })]),
           ),
           el(
             "div",
@@ -270,7 +308,7 @@ function awayList(away) {
           el("div", { className: "name", textContent: ws.name }),
           el("div", {
             className: "sub",
-            textContent: ws.harnesses.length ? `${ws.harnesses.length} tiles, put away` : "no tiles",
+            textContent: agents(ws).length ? `${agents(ws).length} agents, put away` : "no agents",
           }),
         ),
         el("span", { className: "icon chev", textContent: String.fromCodePoint(0xe5cc) }),
@@ -281,32 +319,23 @@ function awayList(away) {
   return list;
 }
 
-async function load(ws) {
+// Actions on the home screen and the tile menu; the state that follows
+// arrives by push.
+async function homeAction(line) {
   try {
-    await call(`activate ${ws}`);
-    if (await refreshState()) renderHome();
+    await call(line);
   } catch (e) {
-    $("home-error").textContent = errText(e);
+    showError(tile === null ? "home-error" : "tile-error", e);
   }
 }
+const load = (ws) => homeAction(`activate ${ws}`);
+const putAwayWorkspace = (ws) => homeAction(`unload ${ws}`);
 
+// Closing ends the agent for good (its tmux session is killed).
 async function closeHarness(h) {
   if (!confirm(`Close ${h.name}? Its terminal and what runs in it end.`)) return;
-  try {
-    await call(`close ${h.id}`);
-    if (await refreshState()) renderHome();
-  } catch (e) {
-    $("home-error").textContent = errText(e);
-  }
-}
-
-async function putAwayWorkspace(ws) {
-  try {
-    await call(`unload ${ws}`);
-    if (await refreshState()) renderHome();
-  } catch (e) {
-    $("home-error").textContent = errText(e);
-  }
+  await homeAction(`close ${h.id}`);
+  if (tile === h.id) history.back();
 }
 
 // Which harnesses have their status alerts (finished/needs-input/error)
@@ -328,28 +357,54 @@ async function toggleMute(h) {
     $("home-error").textContent = errText(e);
   }
   await refreshMuted();
-  renderHome();
+  if (tile === null) renderHome();
 }
 
-// Holding a tile row offers put away (its workspace), muting and closing,
-// instead of just closing, like holding Send offers to interrupt: a long
-// press is a second, deliberate action, not a mistap.
+// Holding a tile row, or the tile's menu button, offers its model, starting
+// it again (only once it exited), muting, put away and closing: a long press
+// is a second, deliberate action, not a mistap.
+const menuItem = (label, fn, selected = false) =>
+  el(
+    "button",
+    { className: `theme-option${selected ? " selected" : ""}`, onclick: fn },
+    el("span", { className: "theme-name", textContent: label }),
+  );
 async function openHarnessMenu(h, ws) {
   await refreshMuted();
   $("harness-menu-name").textContent = h.name;
-  const action = (label, fn) =>
-    el(
-      "button",
-      { className: "theme-option", onclick: () => { closeHarnessMenu(); fn(); } },
-      el("span", { className: "theme-name", textContent: label }),
-    );
+  const action = (label, fn) => menuItem(label, () => { closeHarnessMenu(); fn(); });
   $("harness-menu-options").replaceChildren(
-    action("Put away workspace", () => putAwayWorkspace(ws)),
+    menuItem("Model", () => openModelMenu(h)),
+    ...(h.live === false ? [action("Start again", () => homeAction(`restart ${h.id}`))] : []),
     action(mutedIds.has(h.id) ? "Unmute notifications" : "Mute notifications", () => toggleMute(h)),
+    action("Put away workspace", () => putAwayWorkspace(ws)),
     action("Close", () => closeHarness(h)),
   );
   $("harness-menu").hidden = false;
   history.pushState({ harnessMenu: true }, "");
+}
+// The models the PC offers for this tile, in the same popup; picking one
+// types the switch into the agent (only while it is idle).
+async function openModelMenu(h) {
+  $("harness-menu-name").textContent = `${h.name}: model`;
+  $("harness-menu-options").replaceChildren(el("p", { className: "empty", textContent: "Loading..." }));
+  try {
+    const { current, options } = JSON.parse(await call(`models ${h.id}`));
+    const isCurrent = (o) => current === o.label || current?.startsWith(`${o.label} `);
+    $("harness-menu-options").replaceChildren(
+      ...(options.length
+        ? options.map((o) =>
+            menuItem(o.detail ? `${o.label} (${o.detail})` : o.label, () => {
+              closeHarnessMenu();
+              // Claude asks to confirm a switch mid-conversation, without a bell.
+              homeAction(`model ${h.id} ${o.id}`).then(() => sleep(800)).then(() => updateAsk(true));
+            }, isCurrent(o)),
+          )
+        : [el("p", { className: "empty", textContent: "No other models known." })]),
+    );
+  } catch (e) {
+    $("harness-menu-options").replaceChildren(el("p", { className: "error", textContent: errText(e) }));
+  }
 }
 function closeHarnessMenu() {
   if ($("harness-menu").hidden) return;
@@ -362,7 +417,7 @@ $("harness-menu").onclick = (event) => {
 };
 
 function harnessRow(h, ws) {
-  const sub = h.agent_title || h.title || (h.kind === "shell" ? "shell" : h.status);
+  const sub = h.live === false ? "exited" : h.agent_title || h.title || h.status;
   let held = false;
   let holdTimer = null;
   return el(
@@ -408,44 +463,31 @@ function harnessRow(h, ws) {
 
 async function add(kind, ws) {
   try {
-    const id = Number(await call(`add ${kind} ${ws}`));
-    await refreshState();
-    openTile(id);
+    openTile(Number(await call(`add ${kind} ${ws}`)));
   } catch (e) {
-    $("home-error").textContent = errText(e);
+    showError("home-error", e);
   }
 }
 
-function stop() {
-  clearTimeout(timer);
-  timer = null;
-}
-
 async function goHome() {
-  stop();
+  stopChat();
   tile = null;
   show("home");
   await refreshMuted();
-  const tick = async () => {
-    if (await refreshState()) {
-      renderHome();
-      checkUpdate();
-    }
-    openTapped();
-    if (tile === null && !$("home").hidden) timer = setTimeout(tick, STATE_EVERY);
-  };
-  await tick();
+  renderHome();
+  checkUpdate();
 }
 
 $("refresh").onclick = () => {
   closeSettings();
+  stateLoop();
   goHome();
 };
 
-// Tile: chat (agents) or the coloured terminal (for debugging), and typing
+// Tile: the agent's chat, and typing
 
-const CHAT_EVERY = 1200;
-let mode = "term"; // "chat" | "term"
+const CHAT_TURNS = 80; // turns fetched at first; "Load earlier" adds as many
+let chatLimit = CHAT_TURNS;
 let lastChat = "";
 let chatEtag = "-"; // the PC's tag for the turns shown, so unchanged ones are not resent
 let chatTurns = [];
@@ -480,36 +522,14 @@ function renderTileHead() {
   const h = harnessById(tile);
   $("tile-name").textContent = h ? h.name : `#${tile}`;
   const ctx = tileContextPercent != null ? `${Math.round(tileContextPercent)}% context` : null;
-  $("tile-sub").textContent = h ? [h.status, h.agent_title || h.title, ctx].filter(Boolean).join(", ") : "closed";
-  $("tabs").hidden = !h || h.kind === "shell";
+  const status = h?.live === false ? "exited" : h?.status;
+  $("tile-sub").textContent = h ? [status, h.agent_title || h.title, ctx].filter(Boolean).join(", ") : "closed";
+  $("tile-menu").disabled = !h;
+  updateSendButton();
 }
 
 function nearBottom(node) {
   return node.scrollHeight - node.scrollTop - node.clientHeight < 40;
-}
-
-function setMode(next) {
-  mode = next;
-  $("chat").hidden = mode !== "chat";
-  $("screen").hidden = $("fit").hidden = $("history").hidden = mode !== "term";
-  $("tab-chat").setAttribute("aria-selected", String(mode === "chat"));
-  $("tab-term").setAttribute("aria-selected", String(mode === "term"));
-  if (mode !== "chat") $("ask").hidden = true;
-  lastChat = "";
-  chatEtag = "-";
-  poll();
-}
-$("tab-chat").onclick = () => setMode("chat");
-$("tab-term").onclick = () => setMode("term");
-
-async function pollScreen() {
-  const id = tile;
-  const screen = $("screen");
-  const text = await call(showHistory ? `history ${id} 1000 ansi` : `screen ${id} ansi`);
-  if (tile !== id) return;
-  const stick = nearBottom(screen);
-  screen.replaceChildren(ansiNodes(text));
-  if (stick) screen.scrollTop = screen.scrollHeight;
 }
 
 // An image by key: shown from the cache, or fetched from the PC once.
@@ -629,7 +649,14 @@ function renderChat() {
   // state (still queued, or gone once it is actually taken up).
   const turns = chatTurns.filter((t) => !t.queued);
   const queuedTurns = chatTurns.filter((t) => t.queued);
+  // Keep what is on screen in place when earlier turns are added above it.
+  const fromBottom = chat.scrollHeight - chat.scrollTop;
+  const more =
+    chatTurns.length >= chatLimit
+      ? el("button", { type: "button", className: "load-earlier", onclick: loadEarlier }, "Load earlier messages")
+      : null;
   chat.replaceChildren(
+    ...(more ? [more] : []),
     ...(turns.length || queuedTurns.length || pendingMsg
       ? chatNodes(turns, tile)
       : [el("p", { className: "empty", textContent: "No messages yet." })]),
@@ -658,35 +685,90 @@ function renderChat() {
     }
   }
   if (stick) chat.scrollTop = chat.scrollHeight;
+  else if (keepPlace) chat.scrollTop = chat.scrollHeight - fromBottom;
+  keepPlace = false;
 }
 
-async function pollChat() {
+let keepPlace = false;
+function loadEarlier() {
+  chatLimit += CHAT_TURNS;
+  chatEtag = "-";
+  keepPlace = true;
+  chatLoop(tile);
+}
+
+// The PC holds `conversation ... wait` until the turns differ from the copy
+// here (its etag), or answers `same` after a while.
+let chatGen = 0;
+let statsTimer = null;
+async function chatLoop(id) {
+  const gen = ++chatGen;
+  while (gen === chatGen && tile === id) {
+    try {
+      const reply = await call(`conversation ${id} ${chatLimit} ${chatEtag} wait`);
+      if (gen !== chatGen) return;
+      if (reply !== "same") {
+        const cut = reply.indexOf("\n");
+        chatEtag = reply.slice(0, cut);
+        chatTurns = JSON.parse(reply.slice(cut + 1));
+      }
+      if (chatKey(harnessById(id)) !== lastChat) renderChat();
+      $("tile-error").textContent = "";
+      await updateAsk();
+    } catch (e) {
+      if (gen !== chatGen) return;
+      showError("tile-error", e);
+      await sleep(2000);
+    }
+  }
+}
+function stopChat() {
+  chatGen++;
+  clearInterval(statsTimer);
+}
+
+// Rebuilt only when what it shows changes, so a button is not swapped out
+// from under a finger.
+let askKey = "";
+// Set while a numbered prompt that rang no bell is on screen (seen after an
+// action that may bring one up, `force`); cleared once it is gone.
+let screenPrompt = false;
+async function updateAsk(force = false) {
   const id = tile;
   const h = harnessById(id);
-  const reply = await call(`conversation ${id} 80 ${chatEtag}`);
-  if (tile !== id) return;
-  if (reply !== "same") {
-    const cut = reply.indexOf("\n");
-    chatEtag = reply.slice(0, cut);
-    chatTurns = JSON.parse(reply.slice(cut + 1));
-  }
-  if (chatKey(h) !== lastChat) renderChat();
   // A question or permission prompt lives only on the terminal: its choices
   // become buttons. Without numbered choices, Confirm and Cancel stand in.
   // Claude's questions ring no bell: an AskUserQuestion call without an
   // answer yet (its detail has no output after the input) is one too.
   const last = chatTurns[chatTurns.length - 1];
   const pending = last?.tool === "AskUserQuestion" && !last.detail?.includes("\n\n") && h?.status !== "working";
-  const asking = h?.status === "needs-input" || pending;
-  $("ask").hidden = !asking;
-  if (asking) {
-    const screen = await call(`screen ${id}`);
+  const asking = h?.status === "needs-input" || pending || screenPrompt || force;
+  if (!asking) {
+    $("ask").hidden = true;
+    askKey = "";
+  } else {
+    let screen;
+    try {
+      screen = await call(`screen ${id}`);
+    } catch (e) {
+      return showError("tile-error", e);
+    }
     if (tile !== id) return;
-    const { options, question } = promptOptions(screen);
+    const { options, question, below } = promptOptions(screen);
     const oc = options.length ? null : opencodePermission(screen);
+    if (force || screenPrompt) screenPrompt = (options.length > 0 && below <= 2) || oc !== null;
+    if (!(h?.status === "needs-input" || pending || screenPrompt)) {
+      $("ask").hidden = true;
+      askKey = "";
+      return;
+    }
+    $("ask").hidden = false;
+    if (screen === askKey) return;
+    askKey = screen;
     const tail = screen.split("\n").filter((l) => l.trim()).slice(-8).join("\n");
     $("ask-question").textContent = options.length ? question : oc ? oc.question : tail;
-    const choice = (label, ...lines) => el("button", { onclick: () => act(...lines) }, label);
+    // A pick may bring up the next question with nothing else changing.
+    const choice = (label, ...lines) => el("button", { onclick: () => act(...lines).then(() => sleep(400)).then(() => updateAsk(true)) }, label);
     $("ask-options").replaceChildren(
       ...(options.length
         ? options.map((o) => choice(o.label, `send ${id} ${o.n}`))
@@ -697,50 +779,27 @@ async function pollChat() {
   }
 }
 
-async function poll() {
-  const id = tile;
-  try {
-    if (mode === "chat") await pollChat();
-    else if (!showHistory) await pollScreen();
-    if (tile === id) $("tile-error").textContent = "";
-  } catch (e) {
-    if (tile === id) $("tile-error").textContent = errText(e);
-  }
-  if (tile === id) updateSendButton();
-}
-
 function openTile(id) {
-  stop();
+  stopChat();
   tile = id;
-  showHistory = false;
-  $("history").setAttribute("aria-pressed", "false");
-  $("screen").textContent = "";
+  chatEtag = "-";
+  lastChat = askKey = "";
+  screenPrompt = false;
+  chatTurns = [];
+  chatLimit = CHAT_TURNS;
+  pendingMsg = null;
   $("chat").textContent = "";
+  $("ask").hidden = true;
   tileContextPercent = null;
   renderTileHead();
   show("tile");
   history.pushState({ tile: id }, "");
-  const h = harnessById(id);
-  setMode(h && h.kind !== "shell" ? "chat" : "term");
-  pendingMsg = null;
   updateSendButton();
-  let last = Date.now();
-  const tick = async () => {
-    if (tile !== id) return;
-    await poll();
-    if (Date.now() - last > STATE_EVERY) {
-      last = Date.now();
-      const h2 = harnessById(id);
-      if (await refreshState()) renderTileHead();
-      if (h2 && h2.kind !== "shell") {
-        await pollStats(id);
-        if (tile === id) renderTileHead();
-      }
-      openTapped();
-    }
-    if (tile === id) timer = setTimeout(tick, mode === "chat" ? CHAT_EVERY : SCREEN_EVERY);
-  };
-  timer = setTimeout(tick, mode === "chat" ? CHAT_EVERY : SCREEN_EVERY);
+  chatLoop(id);
+  updateAsk(true); // a prompt that rang no bell may already be waiting
+  const stats = () => pollStats(id).then(() => tile === id && renderTileHead());
+  stats();
+  statsTimer = setInterval(stats, 10000);
 }
 
 // Image lightbox: tap a chat image to open it full-screen; pinch (two
@@ -833,54 +892,37 @@ window.addEventListener("popstate", () => {
   else if (!$("theme-picker").hidden) $("theme-picker").hidden = true;
   else if (!$("settings-picker").hidden) $("settings-picker").hidden = true;
   else if (!$("harness-menu").hidden) $("harness-menu").hidden = true;
-  else if (tile !== null) goHome();
+  // Back from a popup lands on the tile's own entry; only leaving it goes home.
+  else if (tile !== null && history.state?.tile === undefined) goHome();
 });
 $("back").onclick = () => history.back();
-
-$("history").onclick = async () => {
-  showHistory = !showHistory;
-  $("history").setAttribute("aria-pressed", String(showHistory));
-  await pollScreen().catch((e) => ($("tile-error").textContent = errText(e)));
+$("tile-menu").onclick = () => {
+  const ws = state?.workspaces.find((w) => w.harnesses.some((h) => h.id === tile));
+  const h = harnessById(tile);
+  if (h && ws) openHarnessMenu(h, ws.id);
 };
 
 // The keyboard opening shrinks the view: keep the latest lines in view.
-for (const id of ["screen", "chat"]) {
-  new ResizeObserver(() => ($(id).scrollTop = $(id).scrollHeight)).observe($(id));
-}
+new ResizeObserver(() => ($("chat").scrollTop = $("chat").scrollHeight)).observe($("chat"));
 
-$("fit").onclick = () => {
-  const fit = $("screen").classList.toggle("fit");
-  $("fit").setAttribute("aria-pressed", String(fit));
-};
-
-const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
-
-// Control lines in order; a number waits that many ms.
+// Control lines in order; a number waits that many ms. Each waits for its
+// reply before the next goes, which keeps typed text in order.
 async function act(...lines) {
   try {
     for (const line of lines) typeof line === "number" ? await sleep(line) : await call(line);
-    showHistory = false;
-    $("history").setAttribute("aria-pressed", "false");
-    setTimeout(poll, 150);
   } catch (e) {
-    $("tile-error").textContent = errText(e);
+    showError("tile-error", e);
   }
 }
 
-// Closing ends the agent for good (its tmux session is killed).
-$("close-tile").onclick = async () => {
-  const h = harnessById(tile);
-  if (!confirm(`Close ${h?.name ?? "this tile"}? Its terminal and what runs in it end.`)) return;
-  try {
-    await call(`close ${tile}`);
-    history.back();
-  } catch (e) {
-    $("tile-error").textContent = errText(e);
-  }
-};
+// Lines of a message are joined with ctrl-j, a newline inside the prompt
+// for Claude and opencode alike (Enter would send it).
+function typing(text) {
+  return text.split("\n").flatMap((line, i) => [...(i ? [`key ${tile} ctrl-j`] : []), ...(line ? [`send ${tile} ${line}`] : [])]);
+}
 
 async function say(interrupt) {
-  const text = $("say-text").value.replace(/[\r\n]+/g, " ").trim();
+  const text = $("say-text").value.replace(/\r/g, "").trim();
   $("say-text").value = "";
   updateSendButton();
   growSayText();
@@ -893,7 +935,7 @@ async function say(interrupt) {
     pendingMsg = { text, status: "sending" };
     renderChat();
   }
-  await act(...esc, ...(stop ? [300] : []), ...(text ? [`send ${tile} ${text}`] : []), `key ${tile} enter`);
+  await act(...esc, ...(stop ? [300] : []), ...typing(text), `key ${tile} enter`);
   if (pendingMsg && pendingMsg.text === text) {
     pendingMsg.status = "sent";
     renderChat();
@@ -1029,9 +1071,18 @@ async function openTapped() {
   if (harness && $("pair").hidden && harness !== tile) openTile(harness);
 }
 
+// Nothing is fetched while hidden (the Rust side watches for alerts then);
+// coming back picks the state and an open chat up again.
 document.addEventListener("visibilitychange", () => {
   invoke("set_visible", { on: !document.hidden });
-  if (!document.hidden) openTapped();
+  if (document.hidden || $("pair").hidden === false) {
+    stateGen++;
+    chatGen++;
+    return;
+  }
+  stateLoop();
+  if (tile !== null) chatLoop(tile);
+  openTapped();
 });
 invoke("set_visible", { on: !document.hidden });
 
@@ -1042,6 +1093,7 @@ invoke("set_visible", { on: !document.hidden });
     const paired = await invoke("paired");
     if (paired) {
       $("host").textContent = paired.host;
+      stateLoop();
       await goHome();
       openTapped();
     } else {

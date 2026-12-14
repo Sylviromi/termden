@@ -44,6 +44,21 @@ test("claude question: details and a rule inside the list", () => {
   assert.strictEqual(question, "☐ Approach\nWhich approach?");
 });
 
+test("claude's model switch dialog, under a block rule", () => {
+  const screen = ["● OK", "✻ Sautéed for 7s", "▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔", "   Switch model?", "", "   ❯ 1. Yes, switch to Haiku 4.5", "     2. No, go back"].join("\n");
+  const { options, question, below } = promptOptions(screen);
+  assert.deepStrictEqual(options.map((o) => o.label), ["Yes, switch to Haiku 4.5", "No, go back"]);
+  assert.strictEqual(question, "Switch model?");
+  assert.strictEqual(below, 0);
+});
+
+test("a numbered list in a reply sits above the input box", () => {
+  const screen = ["● Two ways:", "  1. Fast", "  2. Careful", "────", "❯ ", "────", "  /mnt/Projects/termden", "  ⏵⏵ auto mode on"].join("\n");
+  const { options, below } = promptOptions(screen);
+  assert.strictEqual(options.length, 2);
+  assert.ok(below > 2);
+});
+
 test("no prompt, no options", () => {
   assert.deepStrictEqual(promptOptions("just some output\n> ").options, []);
   assert.strictEqual(opencodePermission("just some output"), null);
