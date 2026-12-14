@@ -1,0 +1,540 @@
+package dev.termden.mobile
+
+import android.content.Context
+import android.graphics.BitmapFactory
+import android.util.Base64
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import dev.termden.phone.PhoneException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.MainScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+
+data class Harness(
+    val id: Long,
+    val name: String,
+    val kind: String,
+    val status: String,
+    val tag: String?,
+    val unread: Int,
+    val title: String?,
+    val live: Boolean,
+) {
+    val exited get() = !live
+}
+
+data class Workspace(val id: Long, val name: String, val unloaded: Boolean, val agents: List<Harness>)
+
+data class Turn(
+    val role: String,
+    val text: String,
+    val tool: String?,
+    val error: Boolean,
+    val detail: String?,
+    val images: List<String>,
+    val queued: Boolean,
+)
+
+data class Choice(val label: String, val lines: List<String>)
+data class Prompt(val question: String, val choices: List<Choice>)
+data class ModelOption(val id: String, val label: String, val detail: String?)
+data class Models(val current: String?, val options: List<ModelOption>)
+
+/** A message just typed, shown until the polled conversation has it. */
+data class Pending(val text: String, val sent: Boolean)
+
+sealed interface Screen {
+    data object Loading : Screen
+    data object Pair : Screen
+    data object Home : Screen
+    data class Tile(val id: Long) : Screen
+}
+
+private fun JSONObject.str(key: String): String? = if (isNull(key)) null else optString(key).ifEmpty { null }
+
+private fun parseState(json: JSONObject): Pair<Long, List<Workspace>> {
+    val list = json.getJSONArray("workspaces")
+    val workspaces = (0 until list.length()).map { i ->
+        val ws = list.getJSONObject(i)
+        val hs = ws.getJSONArray("harnesses")
+        val agents = (0 until hs.length()).map { hs.getJSONObject(it) }
+            // Shells have no chat, so the phone leaves them out.
+            .filter { it.optString("kind") != "shell" }
+            .map {
+                Harness(
+                    id = it.getLong("id"),
+                    name = it.optString("name"),
+                    kind = it.optString("kind"),
+                    status = it.optString("status"),
+                    tag = it.str("tag"),
+                    unread = it.optInt("unread"),
+                    title = it.str("agent_title") ?: it.str("title"),
+                    live = it.optBoolean("live", true),
+                )
+            }
+        Workspace(ws.getLong("id"), ws.optString("name"), ws.optBoolean("unloaded"), agents)
+    }
+    return json.optLong("active") to workspaces
+}
+
+private fun parseTurns(text: String): List<Turn> {
+    val list = JSONArray(text)
+    return (0 until list.length()).map { i ->
+        val t = list.getJSONObject(i)
+        val images = t.optJSONArray("images")
+        Turn(
+            role = t.optString("role"),
+            text = t.optString("text"),
+            tool = t.str("tool"),
+            error = t.optBoolean("error"),
+            detail = t.str("detail"),
+            images = if (images == null) emptyList() else (0 until images.length()).map { images.getString(it) },
+            queued = t.optBoolean("queued"),
+        )
+    }
+}
+
+private fun parsePrompt(text: String): Prompt? {
+    if (text == "null") return null
+    val json = JSONObject(text)
+    val choices = json.getJSONArray("choices")
+    return Prompt(json.optString("question"), (0 until choices.length()).map {
+        val c = choices.getJSONObject(it)
+        val lines = c.getJSONArray("lines")
+        Choice(c.optString("label"), (0 until lines.length()).map { n -> lines.getString(n) })
+    })
+}
+
+/** Everything the screens show, and every action. Each action is a control
+ *  line run on the PC (`Phone.call`); the state and the open chat are pushed:
+ *  the PC holds `wait-state` and `conversation ... wait` until they change. */
+class AppModel(private val app: Termden) {
+    private val phone = app.phone
+    private val scope: CoroutineScope = MainScope()
+    private val prefs = app.getSharedPreferences("termden", Context.MODE_PRIVATE)
+
+    var screen by mutableStateOf<Screen>(Screen.Loading)
+    var host by mutableStateOf("termden")
+    var palette by mutableStateOf(palette(prefs.getString("theme", null)))
+        private set
+    var active by mutableStateOf(0L)
+    var workspaces by mutableStateOf(listOf<Workspace>())
+    var linkDown by mutableStateOf(false)
+    var error by mutableStateOf("")
+    var muted by mutableStateOf(setOf<Long>())
+
+    // The open tile.
+    var turns by mutableStateOf(listOf<Turn>())
+    var chatLimit by mutableStateOf(CHAT_TURNS)
+    var prompt by mutableStateOf<Prompt?>(null)
+    var contextPercent by mutableStateOf<Int?>(null)
+    var pending by mutableStateOf<Pending?>(null)
+    val images = mutableStateMapOf<String, ImageBitmap>()
+
+    // App updates.
+    var updateBuild by mutableStateOf<Long?>(null)
+    var updateText by mutableStateOf("")
+    var updating by mutableStateOf(false)
+
+    private var visible = false
+    private var stateJob: Job? = null
+    private var chatJob: Job? = null
+    private var statsJob: Job? = null
+    private var chatEtag = "-"
+    private var updateChecked = 0L
+
+    companion object {
+        const val CHAT_TURNS = 80
+        private val LINK_LOST = Regex("^(connection lost|cannot reach the relay|PC offline|PC did not answer)")
+    }
+
+    init {
+        scope.launch {
+            val paired = io { phone.paired() }
+            if (paired == null) screen = Screen.Pair
+            else {
+                host = paired.host
+                if (screen == Screen.Loading) screen = Screen.Home
+                muted = phone.muted().map { it.toLong() }.toSet()
+                startLoops()
+            }
+        }
+    }
+
+    val tile get() = (screen as? Screen.Tile)?.id
+
+    fun harness(id: Long?) = workspaces.firstNotNullOfOrNull { ws -> ws.agents.firstOrNull { it.id == id } }
+    fun workspaceOf(id: Long) = workspaces.firstOrNull { ws -> ws.agents.any { it.id == id } }
+
+    private suspend fun <T> io(block: () -> T): T = withContext(Dispatchers.IO) { block() }
+
+    /** One control line on the PC. A lost link shows in the header (requests
+     *  redial on their own); other errors are thrown for the caller. */
+    suspend fun call(line: String): String = try {
+        io { phone.call(line) }.also { linkDown = false }
+    } catch (e: PhoneException) {
+        val message = e.message ?: "failed"
+        if (LINK_LOST.containsMatchIn(message)) linkDown = true
+        throw Failure(message, LINK_LOST.containsMatchIn(message))
+    }
+
+    class Failure(message: String, val linkLost: Boolean) : Exception(message)
+
+    /** Runs an action; its error (not a lost link) shows as a banner. */
+    fun act(vararg lines: String, then: suspend () -> Unit = {}) {
+        scope.launch {
+            try {
+                for (line in lines) call(line)
+                then()
+            } catch (e: Failure) {
+                if (!e.linkLost) error = e.message ?: ""
+            }
+        }
+    }
+
+    fun setVisible(on: Boolean) {
+        visible = on
+        phone.setVisible(on)
+        // Nothing is fetched while hidden (the Rust watch posts alerts then).
+        if (on) startLoops() else stopLoops()
+    }
+
+    private fun startLoops() {
+        if (!visible || screen == Screen.Pair || screen == Screen.Loading) return
+        stateLoop()
+        tile?.let { chatLoop(it) }
+    }
+
+    private fun stopLoops() {
+        stateJob?.cancel()
+        chatJob?.cancel()
+        statsJob?.cancel()
+    }
+
+    private fun stateLoop() {
+        stateJob?.cancel()
+        stateJob = scope.launch {
+            var etag = "-"
+            while (isActive) {
+                try {
+                    val reply = call("wait-state $etag")
+                    if (!isActive) return@launch
+                    if (reply == "same") continue
+                    val cut = reply.indexOf('\n')
+                    etag = reply.substring(0, cut)
+                    val (a, ws) = parseState(JSONObject(reply.substring(cut + 1)))
+                    val before = harness(tile)?.status
+                    active = a
+                    workspaces = ws
+                    if (tile != null && harness(tile)?.status != before) refreshPrompt()
+                    checkUpdate()
+                } catch (e: Failure) {
+                    if (!e.linkLost) error = e.message ?: ""
+                    delay(3000)
+                }
+            }
+        }
+    }
+
+    private fun chatLoop(id: Long) {
+        chatJob?.cancel()
+        chatJob = scope.launch {
+            while (isActive && tile == id) {
+                try {
+                    val reply = call("conversation $id $chatLimit $chatEtag wait")
+                    if (!isActive || tile != id) return@launch
+                    if (reply != "same") {
+                        val cut = reply.indexOf('\n')
+                        chatEtag = reply.substring(0, cut)
+                        turns = parseTurns(reply.substring(cut + 1))
+                        pending?.let { p -> if (turns.any { it.role == "user" && it.text == p.text }) pending = null }
+                        refreshPrompt()
+                    }
+                } catch (e: Failure) {
+                    if (!e.linkLost) error = e.message ?: ""
+                    delay(2000)
+                }
+            }
+        }
+        statsJob?.cancel()
+        statsJob = scope.launch {
+            while (isActive && tile == id) {
+                contextPercent = try {
+                    agentContext(JSONObject(call("stats")), id)
+                } catch (e: Exception) {
+                    null
+                }
+                delay(10_000)
+            }
+        }
+    }
+
+    // Context used: the figure the PC's own stats pane shows; null while the
+    // PC window is closed or the agent is untracked.
+    private fun agentContext(stats: JSONObject, id: Long): Int? {
+        val wss = stats.optJSONArray("workspaces") ?: return null
+        for (i in 0 until wss.length()) {
+            val agents = wss.getJSONObject(i).optJSONArray("agents") ?: continue
+            for (n in 0 until agents.length()) {
+                val a = agents.getJSONObject(n)
+                if (a.optLong("id") == id && !a.isNull("context_percent")) return Math.round(a.getDouble("context_percent")).toInt()
+            }
+        }
+        return null
+    }
+
+    /** The question or permission prompt waiting on the open tile, read by
+     *  the PC (`prompt`). Asked again after anything that may bring one up. */
+    fun refreshPrompt(after: Long = 0) {
+        val id = tile ?: return
+        scope.launch {
+            delay(after)
+            try {
+                val found = parsePrompt(call("prompt $id"))
+                if (tile == id) prompt = found
+            } catch (e: Failure) {
+                if (!e.linkLost) error = e.message ?: ""
+            }
+        }
+    }
+
+    fun pick(choice: Choice) = act(*choice.lines.toTypedArray()) { refreshPrompt(400) }
+
+    fun openTile(id: Long) {
+        chatEtag = "-"
+        turns = emptyList()
+        chatLimit = CHAT_TURNS
+        prompt = null
+        pending = null
+        contextPercent = null
+        error = ""
+        screen = Screen.Tile(id)
+        if (visible) chatLoop(id)
+        refreshPrompt()
+    }
+
+    fun goHome() {
+        chatJob?.cancel()
+        statsJob?.cancel()
+        error = ""
+        screen = Screen.Home
+    }
+
+    fun loadEarlier() {
+        val id = tile ?: return
+        chatLimit += CHAT_TURNS
+        chatEtag = "-"
+        chatLoop(id)
+    }
+
+    fun openTapped(harness: Long) {
+        if (screen != Screen.Pair && tile != harness) openTile(harness)
+    }
+
+    // Pairing
+
+    suspend fun pair(text: String, name: String): String? = try {
+        val paired = io { phone.pair(text, name) }
+        host = paired.host
+        screen = Screen.Home
+        startLoops()
+        null
+    } catch (e: PhoneException) {
+        e.message
+    }
+
+    fun unpair() {
+        stopLoops()
+        scope.launch {
+            io { phone.forget() }
+            workspaces = emptyList()
+            screen = Screen.Pair
+        }
+    }
+
+    // Home and the agent menu
+
+    fun add(kind: String, ws: Long) {
+        scope.launch {
+            try {
+                openTile(call("add $kind $ws").trim().toLong())
+            } catch (e: Failure) {
+                if (!e.linkLost) error = e.message ?: ""
+            }
+        }
+    }
+
+    fun activate(ws: Long) = act("activate $ws")
+    fun putAway(ws: Long) = act("unload $ws")
+    fun restart(id: Long) = act("restart $id")
+
+    // Closing ends the agent for good (its tmux session is killed).
+    fun close(id: Long) {
+        if (tile == id) goHome()
+        act("close $id")
+    }
+
+    fun toggleMute(id: Long) {
+        val on = id !in muted
+        phone.setMuted(id.toULong(), on)
+        muted = phone.muted().map { it.toLong() }.toSet()
+    }
+
+    suspend fun models(id: Long): Models {
+        val json = JSONObject(call("models $id"))
+        val options = json.getJSONArray("options")
+        return Models(json.str("current"), (0 until options.length()).map {
+            val o = options.getJSONObject(it)
+            ModelOption(o.getString("id"), o.optString("label"), o.str("detail"))
+        })
+    }
+
+    // Claude asks to confirm a switch mid-conversation, without a bell.
+    fun switchModel(id: Long, model: String) = act("model $id $model") { refreshPrompt(800) }
+
+    suspend fun planLimits(): List<String> = try {
+        val plans = JSONObject(call("stats")).optJSONArray("plans") ?: JSONArray()
+        (0 until plans.length()).flatMap { i ->
+            val plan = plans.getJSONObject(i)
+            val limits = plan.optJSONArray("limits") ?: JSONArray()
+            (0 until limits.length()).map {
+                val l = limits.getJSONObject(it)
+                "${plan.optString("name")} ${l.optString("label")}: ${Math.round(l.optDouble("used_percent"))}% used"
+            }
+        }
+    } catch (e: Exception) {
+        emptyList()
+    }
+
+    fun setTheme(p: Palette) {
+        palette = p
+        prefs.edit().putString("theme", p.id).apply()
+    }
+
+    // Typing
+
+    /** Lines of a message are joined with ctrl-j, a newline inside the prompt
+     *  for Claude and opencode alike (Enter would send it). `interrupt`: Esc
+     *  first (twice for opencode, like urgent mail), only while it works,
+     *  since Esc would answer a waiting dialog. */
+    fun say(text: String, interrupt: Boolean) {
+        val id = tile ?: return
+        val h = harness(id)
+        val stops = if (interrupt && h?.status == "working") (if (h.kind == "opencode") 2 else 1) else 0
+        val clean = text.replace("\r", "").trim()
+        if (clean.isNotEmpty()) pending = Pending(clean, false)
+        scope.launch {
+            try {
+                repeat(stops) {
+                    call("key $id escape")
+                    delay(150)
+                }
+                if (stops > 0) delay(300)
+                clean.split("\n").forEachIndexed { i, line ->
+                    if (i > 0) call("key $id ctrl-j")
+                    if (line.isNotEmpty()) call("send $id $line")
+                }
+                call("key $id enter")
+                val mine = pending
+                if (mine != null && mine.text == clean) {
+                    pending = mine.copy(sent = true)
+                    // In case the PC never reports this exact text back.
+                    delay(2000)
+                    if (pending?.text == clean) pending = null
+                }
+            } catch (e: Failure) {
+                pending = null
+                if (!e.linkLost) error = e.message ?: ""
+            }
+        }
+    }
+
+    /** Stop the agent: Esc only, no Enter (that could answer a dialog). */
+    fun interrupt() {
+        val h = harness(tile) ?: return
+        if (h.status != "working") return
+        val presses = if (h.kind == "opencode") 2 else 1
+        scope.launch {
+            try {
+                repeat(presses) {
+                    call("key ${h.id} escape")
+                    delay(150)
+                }
+            } catch (e: Failure) {
+                if (!e.linkLost) error = e.message ?: ""
+            }
+        }
+    }
+
+    /** An image of the chat by key, fetched from the PC once. */
+    fun image(key: String) {
+        val id = tile ?: return
+        if (images.containsKey(key) || !fetching.add(key)) return
+        scope.launch {
+            try {
+                val url = call("image $id $key")
+                val bytes = Base64.decode(url.substringAfter(','), Base64.DEFAULT)
+                val bitmap = io { BitmapFactory.decodeByteArray(bytes, 0, bytes.size) }
+                if (bitmap != null) images[key] = bitmap.asImageBitmap()
+            } catch (e: Exception) {
+                fetching.remove(key)
+            }
+        }
+    }
+
+    private val fetching = mutableSetOf<String>()
+
+    // Updates: new builds come from the update server (see Phone.downloadUpdate).
+
+    private fun checkUpdate() {
+        if (System.currentTimeMillis() - updateChecked < 60_000) return
+        updateChecked = System.currentTimeMillis()
+        scope.launch {
+            try {
+                updateBuild = io { phone.updateAvailable() }?.toLong()
+                if (updateBuild != null && !updating) updateText = "A new version of the app is available (build $updateBuild)."
+            } catch (e: PhoneException) {
+                // Offline: try again on a later look.
+                updateChecked = 0
+            }
+        }
+    }
+
+    fun installUpdate(context: Context) {
+        if (updating) return
+        updating = true
+        updateText = "Connecting to the update server..."
+        val progress = scope.launch {
+            while (isActive) {
+                delay(400)
+                val p = phone.downloadProgress()
+                val mb = { n: ULong -> "%.1f".format(n.toDouble() / (1024 * 1024)) }
+                if (p.read > 0u) updateText = if (p.total > 0u) "Downloading... ${mb(p.read)} / ${mb(p.total)} MB" else "Downloading... ${mb(p.read)} MB"
+            }
+        }
+        scope.launch {
+            try {
+                val path = io { phone.downloadUpdate() }
+                progress.cancel()
+                updateText = "Downloaded. Confirm the install in the dialog."
+                install(context, path)
+            } catch (e: PhoneException) {
+                progress.cancel()
+                updateText = "Update failed: ${e.message}"
+            } finally {
+                updating = false
+            }
+        }
+    }
+}

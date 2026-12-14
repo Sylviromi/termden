@@ -1,0 +1,348 @@
+package dev.termden.mobile
+
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.rememberTransformableState
+import androidx.compose.foundation.gestures.transformable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+
+/** What the chat lists, newest last: a turn, or a run of 2+ tool calls. */
+private sealed interface Entry {
+    data class One(val turn: Turn) : Entry
+    data class Tools(val turns: List<Turn>) : Entry
+}
+
+private fun entries(turns: List<Turn>): List<Entry> {
+    val out = mutableListOf<Entry>()
+    var i = 0
+    while (i < turns.size) {
+        if (turns[i].role != "tool") {
+            out += Entry.One(turns[i++])
+            continue
+        }
+        var j = i + 1
+        while (j < turns.size && turns[j].role == "tool") j++
+        out += if (j - i > 1) Entry.Tools(turns.subList(i, j)) else Entry.One(turns[i])
+        i = j
+    }
+    return out
+}
+
+/** Which folds the user opened, by content: the list is rebuilt on change. */
+private fun key(turn: Turn) = "${turn.role}|${turn.tool ?: ""}|${turn.text.take(200)}"
+
+@Composable
+fun TileScreen(model: AppModel, id: Long) {
+    val p = LocalPalette.current
+    val h = model.harness(id)
+    var menu by remember { mutableStateOf(false) }
+    val opened = remember(id) { mutableStateMapOf<String, Boolean>() }
+    var lightbox by remember { mutableStateOf<String?>(null) }
+    Column(Modifier.fillMaxSize()) {
+        Bar {
+            IconButton(onClick = { model.goHome() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") }
+            Column(Modifier.weight(1f)) {
+                Text(h?.name ?: "#$id", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                val status = if (h?.exited == true) "exited" else h?.status
+                val sub = if (h == null) "closed" else listOfNotNull(status, h.title, model.contextPercent?.let { "$it% context" }).joinToString(", ")
+                Text(sub, color = p.subtext, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            LinkPill(model)
+            IconButton(onClick = { menu = true }, enabled = h != null) { Icon(Icons.Default.MoreVert, "Agent menu") }
+        }
+        ErrorBanner(model)
+        Chat(model, h, opened, Modifier.weight(1f)) { lightbox = it }
+        model.prompt?.let { Ask(model, it) }
+        Composer(model, h)
+    }
+    if (menu && h != null) HarnessMenu(model, h) { menu = false }
+    lightbox?.let { key -> model.images[key]?.let { Lightbox(it) { lightbox = null } } }
+}
+
+@Composable
+private fun Chat(model: AppModel, h: Harness?, opened: MutableMap<String, Boolean>, modifier: Modifier, onImage: (String) -> Unit) {
+    val p = LocalPalette.current
+    // A queued prompt (typed while the agent was busy) is pinned to the
+    // bottom in the order typed, tracking its real state, rather than
+    // stranded wherever it fell chronologically.
+    val list = entries(model.turns.filter { !it.queued })
+    val queued = model.turns.filter { it.queued }
+    // Newest first in a reversed list: the chat stays anchored to the bottom,
+    // and earlier turns load above without moving what is on screen.
+    LazyColumn(modifier.fillMaxWidth(), reverseLayout = true, contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.Bottom)) {
+        if (h?.status == "working") item { Text("Working...", color = p.blue, fontSize = 13.sp) }
+        model.pending?.let { pending -> item { UserBubble(pending.text, if (pending.sent) "Sent" else "Sending") } }
+        items(queued.reversed()) { UserBubble(it.text, "Queued") }
+        items(list.reversed()) { entry ->
+            when (entry) {
+                is Entry.One -> TurnView(model, entry.turn, opened, onImage)
+                is Entry.Tools -> {
+                    val k = "group|" + entry.turns.joinToString(",") { "${it.tool}|${it.text.take(80)}" }
+                    Column(Modifier.fillMaxWidth()) {
+                        Text(
+                            "${entry.turns.size} tool calls",
+                            Modifier.clickable { opened[k] = opened[k] != true }.padding(vertical = 4.dp),
+                            color = if (entry.turns.any { it.error }) p.red else p.mauve, fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
+                        )
+                        if (opened[k] == true) Column(Modifier.padding(start = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            for (t in entry.turns) TurnView(model, t, opened, onImage)
+                        }
+                    }
+                }
+            }
+        }
+        if (model.turns.isEmpty() && model.pending == null) item { Text("No messages yet.", color = p.subtext, fontSize = 13.sp) }
+        if (model.turns.size >= model.chatLimit) item {
+            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                Text(
+                    "Load earlier messages",
+                    Modifier.clip(RoundedCornerShape(12.dp)).clickable { model.loadEarlier() }.padding(horizontal = 14.dp, vertical = 8.dp),
+                    color = p.subtext, fontSize = 13.sp,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun UserBubble(text: String, label: String? = null) {
+    val p = LocalPalette.current
+    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
+        Column(
+            Modifier.widthIn(max = 320.dp).clip(RoundedCornerShape(16.dp, 16.dp, 6.dp, 16.dp)).background(p.surface0).padding(horizontal = 13.dp, vertical = 10.dp),
+            horizontalAlignment = Alignment.End,
+        ) {
+            Text(text, fontSize = 15.sp)
+            label?.let { Text(it, color = p.subtext, fontSize = 11.sp) }
+        }
+    }
+}
+
+@Composable
+private fun TurnView(model: AppModel, turn: Turn, opened: MutableMap<String, Boolean>, onImage: (String) -> Unit) {
+    val p = LocalPalette.current
+    val k = key(turn)
+    when (turn.role) {
+        "user" -> Column(horizontalAlignment = Alignment.End, modifier = Modifier.fillMaxWidth()) {
+            UserBubble(turn.text)
+            Images(model, turn, onImage)
+        }
+        "thinking" -> Column(Modifier.fillMaxWidth().clickable { opened[k] = opened[k] != true }) {
+            Text("Thinking", color = p.overlay, fontSize = 13.sp, fontStyle = FontStyle.Italic)
+            if (opened[k] == true) Box(Modifier.padding(start = 10.dp, top = 4.dp)) { Markdown(turn.text, fontSize = 14) }
+        }
+        "tool" -> Column(Modifier.fillMaxWidth()) {
+            Row(
+                Modifier.fillMaxWidth().then(if (turn.detail != null) Modifier.clickable { opened[k] = opened[k] != true } else Modifier).padding(vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(turn.tool ?: "tool", color = if (turn.error) p.red else p.mauve, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                Text(turn.text, color = p.subtext, fontSize = 13.sp, fontFamily = FontFamily.Monospace, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            if (opened[k] == true) turn.detail?.let {
+                Text(
+                    it,
+                    Modifier.fillMaxWidth().heightIn(max = 320.dp).clip(RoundedCornerShape(8.dp)).background(p.crust).verticalScroll(rememberScrollState()).padding(10.dp),
+                    fontFamily = FontFamily.Monospace, fontSize = 12.sp,
+                )
+            }
+            Images(model, turn, onImage)
+        }
+        else -> {
+            // A long answer shows its first lines; "Show more" opens the rest.
+            var overflow by remember(k) { mutableStateOf(false) }
+            val expanded = opened[k] == true
+            Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp, 16.dp, 16.dp, 6.dp)).background(p.base).padding(horizontal = 13.dp, vertical = 10.dp)) {
+                Clamp(expanded, { overflow = it }) { Markdown(turn.text) }
+                if (overflow && !expanded) {
+                    Text("Show more", Modifier.clickable { opened[k] = true }.padding(top = 8.dp), color = p.blue, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                }
+                Images(model, turn, onImage)
+            }
+        }
+    }
+}
+
+/** Its content cut to about four lines unless `expanded`; reports whether
+ *  anything was cut. */
+@Composable
+private fun Clamp(expanded: Boolean, onOverflow: (Boolean) -> Unit, content: @Composable () -> Unit) {
+    val max = with(LocalDensity.current) { 92.dp.roundToPx() }
+    Layout(content, Modifier.clipToBounds()) { measurables, constraints ->
+        val placeable = measurables.first().measure(constraints.copy(minHeight = 0, maxHeight = Constraints.Infinity))
+        onOverflow(placeable.height > max)
+        val height = if (expanded) placeable.height else minOf(placeable.height, max)
+        layout(placeable.width, height) { placeable.place(0, 0) }
+    }
+}
+
+@Composable
+private fun Images(model: AppModel, turn: Turn, onImage: (String) -> Unit) {
+    val p = LocalPalette.current
+    for (k in turn.images) {
+        LaunchedEffect(k) { model.image(k) }
+        val bitmap = model.images[k]
+        if (bitmap != null) Image(
+            bitmap, "Image",
+            Modifier.padding(top = 8.dp).heightIn(max = 360.dp).clip(RoundedCornerShape(8.dp)).background(p.crust).clickable { onImage(k) },
+            contentScale = ContentScale.Fit,
+        )
+    }
+}
+
+/** A question or permission prompt waiting on the agent: its choices as
+ *  buttons, each typing what picks it. */
+@Composable
+private fun Ask(model: AppModel, prompt: Prompt) {
+    val p = LocalPalette.current
+    Column(Modifier.fillMaxWidth().background(p.mantle).padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text("Waiting for your answer", color = p.yellow, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+        if (prompt.question.isNotBlank()) Text(
+            prompt.question,
+            Modifier.fillMaxWidth().heightIn(max = 160.dp).clip(RoundedCornerShape(8.dp)).background(p.base).verticalScroll(rememberScrollState()).padding(8.dp),
+            fontFamily = FontFamily.Monospace, fontSize = 12.sp,
+        )
+        for (choice in prompt.choices) {
+            Text(
+                choice.label,
+                Modifier.fillMaxWidth().heightIn(min = 44.dp).clip(RoundedCornerShape(12.dp)).background(p.surface0).clickable { model.pick(choice) }.padding(horizontal = 14.dp, vertical = 12.dp),
+                fontSize = 15.sp,
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun Composer(model: AppModel, h: Harness?) {
+    val p = LocalPalette.current
+    var text by remember(h?.id) { mutableStateOf("") }
+    var menu by remember { mutableStateOf(false) }
+    // With nothing typed, the button stops a working agent instead.
+    val stopping = text.isBlank() && h?.status == "working"
+    Row(Modifier.fillMaxWidth().background(p.mantle).padding(8.dp), verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        BasicTextField(
+            text, { text = it },
+            Modifier.weight(1f).clip(RoundedCornerShape(12.dp)).background(p.base).padding(horizontal = 12.dp, vertical = 12.dp),
+            textStyle = TextStyle(color = p.text, fontSize = 15.sp),
+            cursorBrush = SolidColor(p.blue),
+            maxLines = 6,
+            keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
+            decorationBox = { field ->
+                if (text.isEmpty()) Text("Message", color = p.overlay, fontSize = 15.sp)
+                field()
+            },
+        )
+        Box {
+            Box(
+                Modifier.size(46.dp).clip(CircleShape).background(if (stopping) p.red else p.blue)
+                    .combinedClickable(
+                        onClick = {
+                            if (stopping) model.interrupt()
+                            else if (text.isNotBlank()) {
+                                model.say(text, interrupt = false)
+                                text = ""
+                            }
+                        },
+                        // Holding Send offers to interrupt the agent first.
+                        onLongClick = { if (text.isNotBlank()) menu = true },
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (stopping) Box(Modifier.size(14.dp).clip(RoundedCornerShape(2.dp)).background(p.crust))
+                else Icon(Icons.AutoMirrored.Filled.Send, "Send, hold to interrupt", tint = p.crust)
+            }
+            DropdownMenu(menu, { menu = false }, containerColor = p.surface0) {
+                DropdownMenuItem({ Text("Interrupt and send", fontWeight = FontWeight.SemiBold) }, onClick = {
+                    menu = false
+                    model.say(text, interrupt = true)
+                    text = ""
+                })
+            }
+        }
+    }
+}
+
+/** An image full screen: pinch to zoom, drag to pan, tap to close. */
+@Composable
+private fun Lightbox(bitmap: androidx.compose.ui.graphics.ImageBitmap, onClose: () -> Unit) {
+    var scale by remember { mutableStateOf(1f) }
+    var offset by remember { mutableStateOf(androidx.compose.ui.geometry.Offset.Zero) }
+    val state = rememberTransformableState { zoom, pan, _ ->
+        scale = (scale * zoom).coerceIn(1f, 6f)
+        offset = if (scale > 1f) offset + pan else androidx.compose.ui.geometry.Offset.Zero
+    }
+    Dialog(onClose, DialogProperties(usePlatformDefaultWidth = false)) {
+        Box(
+            Modifier.fillMaxSize().background(androidx.compose.ui.graphics.Color.Black.copy(alpha = 0.92f))
+                .pointerInput(Unit) { detectTapGestures(onTap = { onClose() }, onDoubleTap = { scale = 1f; offset = androidx.compose.ui.geometry.Offset.Zero }) }
+                .transformable(state),
+            contentAlignment = Alignment.Center,
+        ) {
+            Image(
+                bitmap, "Image",
+                Modifier.fillMaxWidth().graphicsLayer(scaleX = scale, scaleY = scale, translationX = offset.x, translationY = offset.y),
+                contentScale = ContentScale.Fit,
+            )
+        }
+    }
+}

@@ -1,0 +1,6 @@
+<resources>
+    <!-- Compose draws everything; this only colours the first frame. -->
+    <style name="Theme.termden" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#11111b</item>
+    </style>
+</resources>

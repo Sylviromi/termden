@@ -24,21 +24,36 @@ if [ ! -f "$PROPS" ]; then
   echo "created $KEYDIR/android-release.jks: back it up, updates must be signed with it"
 fi
 
-# The app ships the same fonts as the desktop app.
-F=$ROOT/crates/app/assets/fonts
-cp "$F/JetBrainsMonoNerdFont-Regular.ttf" "$ROOT/mobile/ui/mono.ttf"
-cp "$F/AdwaitaMono-Regular-termden.ttf" "$ROOT/mobile/ui/mono-symbols.ttf"
-cp "$F/NotoSans-Regular.ttf" "$ROOT/mobile/ui/sans.ttf"
-cp "$F/NotoSans-Medium.ttf" "$ROOT/mobile/ui/sans-medium.ttf"
-
-# The build number orders updates: the commit count, like versionCode.
+# The build number orders updates: the commit count, as versionCode.
 export TERMDEN_APP_BUILD=${TERMDEN_APP_BUILD:-$(git -C "$ROOT" rev-list --count HEAD)}
-cd "$ROOT/mobile/src-tauri"
-nice -n 19 cargo tauri android build --apk --target "$TARGET" --ci \
-  --config "{\"bundle\":{\"android\":{\"versionCode\":$TERMDEN_APP_BUILD}}}"
+
+# The Rust core (mobile/core), cross-built with the NDK's clang as linker.
+case $TARGET in
+  aarch64) ABI=arm64-v8a ;;
+  x86_64) ABI=x86_64 ;;
+  *) echo "usage: scripts/android.sh [aarch64|x86_64]" >&2; exit 2 ;;
+esac
+TRIPLE=$TARGET-linux-android
+CLANG=$NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/${TRIPLE}26-clang
+ENV_TRIPLE=$(echo "$TRIPLE" | tr 'a-z-' 'A-Z_')
+export "CARGO_TARGET_${ENV_TRIPLE}_LINKER=$CLANG" "CC_$(echo "$TRIPLE" | tr - _)=$CLANG"
+cd "$ROOT/mobile/core"
+nice -n 19 cargo build --release --target "$TRIPLE"
+JNI=$ROOT/mobile/android/app/src/main/jniLibs
+rm -rf "$JNI" && mkdir -p "$JNI/$ABI"
+cp "target/$TRIPLE/release/libtermden_phone.so" "$JNI/$ABI/"
+# Its Kotlin bindings, read from a host build (the release one is stripped).
+nice -n 19 cargo build --features bindgen
+rm -rf "$ROOT/mobile/android/app/build/generated/uniffi"
+./target/debug/uniffi-bindgen generate --library target/debug/libtermden_phone.so --language kotlin \
+  --no-format --out-dir "$ROOT/mobile/android/app/build/generated/uniffi"
+
+cd "$ROOT/mobile/android"
+echo "sdk.dir=$ANDROID_HOME" > local.properties
+nice -n 19 ./gradlew --no-daemon -q assembleRelease -PtermdenBuild="$TERMDEN_APP_BUILD" -PtermdenAbi="$ABI"
 OUT=$ROOT/target/android
 mkdir -p "$OUT"
-cp "$(find gen/android/app/build/outputs/apk -name '*release.apk' -newer Cargo.toml | head -1)" "$OUT/termden.apk"
+cp app/build/outputs/apk/release/app-release.apk "$OUT/termden.apk"
 echo "built $OUT/termden.apk (build $TERMDEN_APP_BUILD)"
 
 DEST=${TERMDEN_APP_DEST-$( [ "$TARGET" = aarch64 ] && echo rivy-heart:/var/lib/termden-app )}
