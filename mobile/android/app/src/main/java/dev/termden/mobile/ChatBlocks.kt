@@ -1,7 +1,6 @@
 package dev.termden.mobile
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -13,6 +12,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -85,9 +85,9 @@ private fun toolLook(turn: Turn): Pair<ImageVector, Color> {
 private fun ToolIcon(turn: Turn, size: Int) {
     val (icon, tint) = toolLook(turn)
     Box(
-        Modifier.size(size.dp).clip(RoundedCornerShape((size / 3.5).dp)).background(tint.copy(alpha = 0.14f)),
+        Modifier.size(size.dp).clip(RoundedCornerShape((size / 3.5).dp)).background(tint.copy(alpha = 0.1f)),
         contentAlignment = Alignment.Center,
-    ) { Icon(icon, null, Modifier.size((size * 0.6).dp), tint = tint.copy(alpha = 0.85f)) }
+    ) { Icon(icon, null, Modifier.size((size * 0.6).dp), tint = tint.copy(alpha = 0.7f)) }
 }
 
 /** Three soft dots: the thinking mark, drawn rather than an emoji. */
@@ -131,7 +131,7 @@ private fun preview(text: String) = text.lines().map { it.trim() }.filter { it.i
 @Composable
 private fun cardModifier(): Modifier {
     val p = LocalPalette.current
-    return Modifier.fillMaxWidth().clip(CARD).background(p.mantle.copy(alpha = 0.7f)).border(1.dp, p.surface0.copy(alpha = 0.6f), CARD)
+    return Modifier.widthIn(max = 300.dp).clip(CARD).background(p.base.copy(alpha = 0.45f))
 }
 
 /** A tool call on its own. */
@@ -142,8 +142,8 @@ fun ToolBubble(turn: Turn, open: Boolean, onToggle: () -> Unit, extra: @Composab
     Column(cardModifier().then(if (canOpen) Modifier.clickable(onClick = onToggle) else Modifier).padding(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             ToolIcon(turn, 22)
-            Column(Modifier.weight(1f)) {
-                Text(turn.tool ?: "tool", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = if (turn.error) p.red else p.subtext)
+            Column(Modifier.weight(1f, fill = false)) {
+                Text(turn.tool ?: "tool", fontSize = 12.sp, fontWeight = FontWeight.Medium, color = if (turn.error) p.red else p.overlay)
                 Text(turn.text, color = p.overlay, fontSize = 11.sp, fontFamily = FontFamily.Monospace, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             if (turn.error) Text("failed", color = p.red, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
@@ -159,12 +159,12 @@ fun ToolBubble(turn: Turn, open: Boolean, onToggle: () -> Unit, extra: @Composab
 fun ThinkingBubble(turn: Turn, open: Boolean, onToggle: () -> Unit) {
     val p = LocalPalette.current
     Column(
-        Modifier.fillMaxWidth().clip(CARD).background(p.surface0.copy(alpha = 0.25f)).clickable(onClick = onToggle).padding(horizontal = 10.dp, vertical = 8.dp),
+        Modifier.widthIn(max = 300.dp).clip(CARD).background(p.base.copy(alpha = 0.45f)).clickable(onClick = onToggle).padding(horizontal = 10.dp, vertical = 7.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             ThinkingMark(18)
-            Text("Thinking", Modifier.weight(1f), color = p.overlay, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 0.3.sp)
+            Text("Thinking", Modifier.weight(1f, fill = false), color = p.overlay, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 0.3.sp)
             Chevron(open)
         }
         if (open) StepDetail(turn)
@@ -188,35 +188,35 @@ fun StepsCard(steps: List<Turn>, isOpen: (String) -> Boolean, toggle: (String) -
     ).joinToString(", ")
     val open = isOpen("run")
     Column(cardModifier().padding(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Row(Modifier.fillMaxWidth().clickable { toggle("run") }, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(Modifier.clickable { toggle("run") }, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             // One icon per kind of step, in the order they came.
             val kinds = steps.distinctBy { kind(it) }.take(4)
             Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) { for (k in kinds) StepIcon(k, 20) }
-            Column(Modifier.weight(1f)) {
-                Text(title, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = p.subtext)
+            Column(Modifier.weight(1f, fill = false)) {
+                Text(title, fontSize = 12.sp, fontWeight = FontWeight.Medium, color = p.overlay)
                 if (tools.isNotEmpty()) Text(tools.mapNotNull { it.tool }.distinct().joinToString(", "), color = p.overlay, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             if (failed > 0) Text("$failed failed", color = p.red, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
             Chevron(open)
         }
         if (open) {
-            Box(Modifier.fillMaxWidth().height(1.dp).background(p.surface0.copy(alpha = 0.6f)))
+            Box(Modifier.fillMaxWidth().height(1.dp).background(p.surface0.copy(alpha = 0.4f)))
             steps.forEachIndexed { i, step ->
                 val key = "$i"
                 val canOpen = step.role == "thinking" || step.detail != null
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Row(
-                        Modifier.fillMaxWidth().then(if (canOpen) Modifier.clickable { toggle(key) } else Modifier).padding(vertical = 3.dp),
+                        Modifier.then(if (canOpen) Modifier.clickable { toggle(key) } else Modifier).padding(vertical = 3.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         StepIcon(step, 18)
                         if (step.role == "thinking") {
-                            Text("Thinking", color = p.overlay, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                            Text(preview(step.text), Modifier.weight(1f), color = p.overlay, fontSize = 12.sp, fontStyle = FontStyle.Italic, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text("Thinking", color = p.overlay, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                            Text(preview(step.text), Modifier.weight(1f, fill = false), color = p.overlay, fontSize = 12.sp, fontStyle = FontStyle.Italic, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         } else {
-                            Text(step.tool ?: "tool", color = if (step.error) p.red else p.subtext, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                            Text(step.text, Modifier.weight(1f), color = p.overlay, fontSize = 11.sp, fontFamily = FontFamily.Monospace, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(step.tool ?: "tool", color = if (step.error) p.red else p.overlay, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                            Text(step.text, Modifier.weight(1f, fill = false), color = p.overlay, fontSize = 11.sp, fontFamily = FontFamily.Monospace, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
                     if (isOpen(key)) StepDetail(step)
