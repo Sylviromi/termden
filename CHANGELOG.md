@@ -5,6 +5,19 @@ publishes the section for a tag as its release notes, and the in-app update
 popup shows it: write a `## vX.Y.Z` section before tagging (CI refuses tags
 without one). Keep it to what users notice, one line each.
 
+## v0.12.0
+
+- Phone: the app is now native (Kotlin and Compose) instead of a web page; it updates over the old one and keeps its pairing
+- Phone: workspaces and chats update the moment something changes, instead of every few seconds, and requests no longer wait behind each other
+- Phone: switch an agent's model from its menu; start an exited agent again
+- Phone: messages can have several lines; "Load earlier messages" shows more of a long chat
+- Phone: questions and permission prompts are read by termden on the PC, including Claude's model-switch confirmation, which rang no bell
+- Phone: a "Reconnecting" pill replaces error banners while the link redials
+- Phone: chat only; the terminal view and shell tiles are gone from the phone
+- Phone: alerts for your mail kept coming only until the activity feed held 200 entries; they now keep coming
+- Phone: theme picker, settings popup with plan limits, image viewer, interrupt-and-send, and fixes to opencode's permission prompt and the update download progress
+- Phone: needs this termden version or newer on the PC
+
 ## v0.11.2
 
 - Phone: the chat shows opencode's replies, thinking and tool calls again (opencode 2.4 stores them differently); its scripted tool calls show their first line instead of raw JSON
