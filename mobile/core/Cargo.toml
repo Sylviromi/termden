@@ -1,0 +1,33 @@
+[package]
+name = "termden-phone"
+version = "0.12.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+description = "The termden phone app's core: pairing, the link to the PC, alerts, updates"
+publish = false
+
+# Built for Android by scripts/android.sh, not part of the desktop workspace.
+[workspace]
+
+[lib]
+name = "termden_phone"
+crate-type = ["cdylib", "lib"]
+
+[[bin]]
+name = "uniffi-bindgen"
+path = "uniffi-bindgen.rs"
+required-features = ["bindgen"]
+
+[features]
+bindgen = ["uniffi/cli"]
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+tether-link = { git = "https://github.com/Sylviromi/tether", tag = "v0.1.0" }
+uniffi = "0.33"
+
+[profile.release]
+strip = true
+lto = true

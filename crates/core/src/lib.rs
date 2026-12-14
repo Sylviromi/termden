@@ -7,6 +7,7 @@ pub mod config;
 pub mod conversation;
 pub mod layout;
 pub mod model;
+pub mod prompt;
 pub mod state;
 pub mod stats;
 

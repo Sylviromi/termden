@@ -51,6 +51,7 @@ const ALLOWED: &[&str] = &[
     // Served by `answer` itself:
     "conversation",
     "wait-state",
+    "prompt",
     "image",
     "models",
     "model",
@@ -467,10 +468,11 @@ fn session(mut stream: TcpStream, keys: &HostKeys) {
 /// Actions (not the polling) and every error go to `remote.log`. Typed text
 /// is logged by length only.
 fn log_action(phone: &str, line: &str, reply: &[u8]) {
-    const POLLS: [&str; 8] = [
+    const POLLS: [&str; 9] = [
         "ping",
         "state",
         "wait-state",
+        "prompt",
         "screen",
         "history",
         "conversation",
@@ -517,6 +519,7 @@ fn answer(line: &str) -> Vec<u8> {
         ["conversation", h, n, etag] => Some(conversation(h, Some(n), Some(etag))),
         ["conversation", h, n, etag, "wait"] => Some(wait_conversation(h, n, etag)),
         ["wait-state", etag] => Some(wait_state(etag)),
+        ["prompt", h] => Some(prompt(h)),
         ["image", h, key] => Some(image(h, key)),
         ["models", h] => Some(models(h)),
         ["model", h, choice] => Some(switch_model(h, choice)),
@@ -626,6 +629,16 @@ fn wait_state(etag: &str) -> Result<String, String> {
             Err(e) => return Err(e.to_string()),
         }
     }
+}
+
+/// The question or permission prompt waiting on a tile, as JSON
+/// `{question, choices: [{label, lines}]}` (`null`: none), each choice with
+/// the control lines that pick it (see `termden_core::prompt`).
+fn prompt(harness: &str) -> Result<String, String> {
+    let (id, _, status) = harness_info(harness)?;
+    let screen = crate::request(&format!("screen {id}"))?;
+    let found = termden_core::prompt::prompt(id, &screen, status == "needs-input");
+    serde_json::to_string(&found).map_err(|e| e.to_string())
 }
 
 /// An image of the conversation, as a data URL, by its key.
