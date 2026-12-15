@@ -29,6 +29,7 @@ pub fn prompt(h: u32, screen: &str, needs_input: bool) -> Option<Prompt> {
         let choices = numbered
             .options
             .into_iter()
+            .filter(|(_, label)| !needs_typed_reply(label))
             .map(|(n, label)| Choice {
                 label,
                 lines: vec![format!("send {h} {n}")],
@@ -37,6 +38,17 @@ pub fn prompt(h: u32, screen: &str, needs_input: bool) -> Option<Prompt> {
         return Some(Prompt {
             question: numbered.question,
             choices,
+        });
+    }
+    if let Some((question, answer)) =
+        claude_btw_aside(screen).or_else(|| opencode_btw_aside(screen))
+    {
+        return Some(Prompt {
+            question: format!("/btw {question}\n\n{answer}"),
+            choices: vec![Choice {
+                label: "Close".into(),
+                lines: vec![format!("key {h} escape")],
+            }],
         });
     }
     if let Some((question, labels)) = opencode_permission(screen) {
@@ -70,6 +82,79 @@ pub fn prompt(h: u32, screen: &str, needs_input: bool) -> Option<Prompt> {
             ],
         }
     })
+}
+
+/// A choice that does not pick anything by itself but opens a free-text
+/// reply ("Chat about this", "No, and tell Claude what to do differently"):
+/// there is nowhere on the phone to type that follow-up, so it is left out.
+fn needs_typed_reply(label: &str) -> bool {
+    let l = label.to_ascii_lowercase();
+    l == "chat about this" || l.contains("tell claude") || l.contains("tell it")
+}
+
+/// Claude's `/btw` side question: an overlay with the question and its
+/// answer, dismissed with Esc, never written to the transcript (it answers
+/// without touching the conversation), so the screen is the only place a
+/// client without a terminal can read it.
+fn claude_btw_aside(screen: &str) -> Option<(String, String)> {
+    let lines = lines(screen);
+    let hint = lines.iter().rposition(|l| l.contains("Esc to close"))?;
+    let mut i = hint;
+    while i > 0 && lines[i - 1].trim().is_empty() {
+        i -= 1;
+    }
+    let answer_end = i;
+    while i > 0 && !lines[i - 1].trim().is_empty() {
+        i -= 1;
+    }
+    let answer = lines[i..answer_end]
+        .iter()
+        .map(|l| l.trim())
+        .collect::<Vec<_>>()
+        .join("\n");
+    while i > 0 && lines[i - 1].trim().is_empty() {
+        i -= 1;
+    }
+    // The most recent question, closest to the answer; earlier ones (when
+    // browsing history) are left out.
+    let question = lines[..i]
+        .iter()
+        .rev()
+        .map(|l| l.trim())
+        .find(|l| l.starts_with("/btw"))?
+        .trim_start_matches("/btw")
+        .trim()
+        .to_string();
+    (!answer.is_empty()).then_some((question, answer))
+}
+
+/// opencode's own `/btw`: the question sits on its own line, ending in
+/// `esc` (no box, unlike Claude's), the answer below it, up to the
+/// "copy response" hint. Same idea, never written to its session either.
+fn opencode_btw_aside(screen: &str) -> Option<(String, String)> {
+    let lines = lines(screen);
+    let q = lines.iter().position(|l| {
+        let t = l.trim();
+        t.starts_with("/btw") && t.rsplit(char::is_whitespace).next() == Some("esc")
+    })?;
+    let question = lines[q]
+        .trim()
+        .trim_end_matches("esc")
+        .trim()
+        .trim_start_matches("/btw")
+        .trim()
+        .to_string();
+    let end = lines[q + 1..]
+        .iter()
+        .position(|l| l.trim_end().ends_with("copy response c"))
+        .map(|i| q + 1 + i)?;
+    let answer = lines[q + 1..end]
+        .iter()
+        .map(|l| l.trim())
+        .filter(|l| !l.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n");
+    (!answer.is_empty()).then_some((question, answer))
 }
 
 /// Screen lines without box sides.
@@ -283,14 +368,7 @@ mod tests {
 │   3. No, and tell Claude what to do differently (esc) │
 ╰──────────────────────────────╯";
         let p = prompt(7, screen, true).unwrap();
-        assert_eq!(
-            labels(&p),
-            [
-                "Yes",
-                "Yes, and don't ask again",
-                "No, and tell Claude what to do differently"
-            ]
-        );
+        assert_eq!(labels(&p), ["Yes", "Yes, and don't ask again"]);
         assert_eq!(
             p.question,
             "Bash command\ncargo build -p termden\nDo you want to proceed?"
@@ -314,8 +392,56 @@ Which approach?
   3. Chat about this
 Enter to select · Esc to cancel";
         let p = prompt(1, screen, false).unwrap();
-        assert_eq!(labels(&p), ["Fast", "Careful", "Chat about this"]);
+        assert_eq!(labels(&p), ["Fast", "Careful"]);
         assert_eq!(p.question, "☐ Approach\nWhich approach?");
+    }
+
+    #[test]
+    fn btw_side_question_is_a_dismiss_only_prompt() {
+        let screen = "● ok\n\n  Skipped: no task to check anything against.\n\n\n\n\
+▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔\n\n\
+    /btw how is this going\n\n\
+      Nothing's running in the background.\n\n\
+    ↑/↓ to scroll · c to copy · f to fork · Esc to close";
+        let p = prompt(122, screen, false).unwrap();
+        assert_eq!(labels(&p), ["Close"]);
+        assert_eq!(p.choices[0].lines, ["key 122 escape"]);
+        assert_eq!(
+            p.question,
+            "/btw how is this going\n\nNothing's running in the background."
+        );
+    }
+
+    #[test]
+    fn btw_side_question_history_keeps_only_the_latest() {
+        let screen = "\
+▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔\n\n\
+    /btw how is this going\n\
+    /btw one more time, is this a test\n\n\
+      Yes, this looks like a test.\n\n\
+  ⇧←/→ to browse · c to copy · f to fork · x to clear history · Esc to close";
+        let p = prompt(1, screen, false).unwrap();
+        assert_eq!(
+            p.question,
+            "/btw one more time, is this a test\n\nYes, this looks like a test."
+        );
+    }
+
+    #[test]
+    fn opencode_btw_side_question_is_a_dismiss_only_prompt() {
+        let screen = "     ok\n\n\
+     Build · DeepSeek V4.1 Flash 1214 · 8.4s · 100.0 tok/s\n\n\n\
+    /btw  how is this going                                                        esc\n\n\n\
+    Going fine — just getting started. So far I've set my agent tag (assistant) and\n\
+    replied \"ok\"; no project work has happened yet.\n\n\n\
+                                                                       copy response c";
+        let p = prompt(124, screen, false).unwrap();
+        assert_eq!(labels(&p), ["Close"]);
+        assert_eq!(p.choices[0].lines, ["key 124 escape"]);
+        assert_eq!(
+            p.question,
+            "/btw how is this going\n\nGoing fine — just getting started. So far I've set my agent tag (assistant) and\nreplied \"ok\"; no project work has happened yet."
+        );
     }
 
     #[test]
