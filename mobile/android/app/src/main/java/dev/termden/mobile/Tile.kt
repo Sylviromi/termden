@@ -93,6 +93,11 @@ private fun entries(turns: List<Turn>): List<Entry> {
 /** Which folds the user opened, by content: the list is rebuilt on change. */
 private fun key(turn: Turn) = "${turn.role}|${turn.tool ?: ""}|${turn.text.take(200)}"
 
+private fun entryKey(entry: Entry) = when (entry) {
+    is Entry.One -> key(entry.turn)
+    is Entry.Steps -> "steps|" + key(entry.turns.first())
+}
+
 @Composable
 fun TileScreen(model: AppModel, id: Long) {
     val p = LocalPalette.current
@@ -134,8 +139,11 @@ private fun Chat(model: AppModel, h: Harness?, opened: MutableMap<String, Boolea
     LazyColumn(modifier.fillMaxWidth(), reverseLayout = true, contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.Bottom)) {
         if (h?.status == "working") item { Text("Working...", color = p.blue, fontSize = 13.sp) }
         model.pending?.let { pending -> item { UserBubble(pending.text, if (pending.sent) "Sent" else "Sending") } }
-        items(queued.reversed()) { UserBubble(it.text, "Queued") }
-        items(list.reversed()) { entry ->
+        items(queued.withIndex().toList().asReversed(), key = { (i, t) -> "queued|$i|${t.text}" }) { (_, t) -> UserBubble(t.text, "Queued") }
+        // Keyed by position (in oldest-first order, stable as new turns
+        // append) and content, so a shrinking list (e.g. /clear) removes the
+        // right rows instead of reusing slots for different turns.
+        items(list.withIndex().toList().asReversed(), key = { (i, e) -> "$i|${entryKey(e)}" }) { (_, entry) ->
             when (entry) {
                 is Entry.One -> TurnView(model, entry.turn, opened, onImage)
                 is Entry.Steps -> {
@@ -230,7 +238,12 @@ private fun Images(model: AppModel, turn: Turn, onImage: (String) -> Unit) {
 @Composable
 private fun Ask(model: AppModel, prompt: Prompt) {
     val p = LocalPalette.current
-    Column(Modifier.fillMaxWidth().background(p.mantle).padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    // Capped and scrollable: with the keyboard up too, the composer below
+    // must always keep its spot rather than being pushed off screen.
+    Column(
+        Modifier.fillMaxWidth().heightIn(max = 280.dp).verticalScroll(rememberScrollState()).background(p.mantle).padding(10.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
         Text("Waiting for your answer", color = p.yellow, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
         if (prompt.question.isNotBlank()) Text(
             prompt.question,
