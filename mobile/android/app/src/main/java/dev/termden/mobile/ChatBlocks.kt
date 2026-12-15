@@ -186,7 +186,6 @@ fun StepsCard(steps: List<Turn>, isOpen: (String) -> Boolean, toggle: (String) -
     val p = LocalPalette.current
     val tools = steps.filter { it.role == "tool" }
     val thought = steps.any { it.role == "thinking" }
-    val failed = tools.count { it.error }
     val title = listOfNotNull(
         "Thinking".takeIf { thought },
         when (tools.size) { 0 -> null; 1 -> "1 tool call"; else -> "${tools.size} tool calls" },
@@ -197,11 +196,7 @@ fun StepsCard(steps: List<Turn>, isOpen: (String) -> Boolean, toggle: (String) -
             // One icon per kind of step, in the order they came.
             val kinds = steps.distinctBy { kind(it) }.take(4)
             Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) { for (k in kinds) StepIcon(k, 20) }
-            Column(Modifier.weight(1f, fill = false)) {
-                Text(title, fontSize = 12.sp, fontWeight = FontWeight.Medium, color = p.overlay)
-                if (tools.isNotEmpty()) Text(tools.mapNotNull { it.tool }.distinct().joinToString(", "), color = p.overlay, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
-            if (failed > 0) Text("$failed failed", color = p.red, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+            Text(title, Modifier.weight(1f, fill = false), fontSize = 12.sp, fontWeight = FontWeight.Medium, color = p.overlay)
             Chevron(open)
         }
         if (open) {
