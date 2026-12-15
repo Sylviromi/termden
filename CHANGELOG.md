@@ -5,6 +5,14 @@ publishes the section for a tag as its release notes, and the in-app update
 popup shows it: write a `## vX.Y.Z` section before tagging (CI refuses tags
 without one). Keep it to what users notice, one line each.
 
+## v0.12.2
+
+- Phone: the chat folds back-to-back thinking and tool calls into one quiet, collapsible card instead of a bubble each
+- Phone: a choice with no way to type a reply ("Chat about this", "tell Claude what to do differently") no longer shows as a dead button
+- Phone: Claude's and opencode's `/btw` side question now shows its answer with a Close button, instead of staying invisible
+- Phone: the chat no longer flickers stale messages in and out when it suddenly changes (e.g. `/clear`)
+- Phone: an open question no longer pushes the message box off screen when the keyboard is up
+
 ## v0.12.1
 
 - Phone: pairing scans with a QR scanner built into the app; it asks for the camera itself and no longer needs a Google Play services download
