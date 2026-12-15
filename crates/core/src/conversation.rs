@@ -73,50 +73,6 @@ pub fn conversation(id: HarnessId, kind: HarnessKind, limit: usize) -> Vec<Turn>
     turns
 }
 
-/// Why an opencode tile's conversation is empty: termden cannot find or read
-/// opencode's sessions, or the tile has none yet. Shown on the phone, which
-/// otherwise has nothing to tell an unreadable chat from an empty one.
-pub fn opencode_empty_reason(id: HarnessId) -> String {
-    use rusqlite::{Connection, OpenFlags};
-
-    let Some(db) = opencode_db() else {
-        return "termden cannot find opencode's database (opencode/opencode.db in \
-                $XDG_DATA_HOME or ~/.local/share)"
-            .into();
-    };
-    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-    let Ok(conn) = Connection::open_with_flags(&db, flags) else {
-        return format!("termden cannot open {}", db.display());
-    };
-    let _ = conn.busy_timeout(Duration::from_millis(400));
-    for table in [
-        "session_v2",
-        "session_message",
-        "instruction_state",
-        "instruction_blob",
-    ] {
-        let found = conn
-            .query_row(
-                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1",
-                [table],
-                |_| Ok(()),
-            )
-            .is_ok();
-        if !found {
-            return format!(
-                "this opencode version stores its sessions differently (no {table} table); \
-                 termden reads opencode 2.4 and later"
-            );
-        }
-    }
-    if opencode_sessions(id, 0).is_empty() {
-        return "no opencode session of this tile yet: it starts with the first message \
-                (a tile started by an older termden needs a restart)"
-            .into();
-    }
-    "termden found this tile's opencode session but no messages it can read".into()
-}
-
 fn tail(path: &std::path::Path) -> Option<String> {
     let mut file = File::open(path).ok()?;
     let len = file.metadata().ok()?.len();

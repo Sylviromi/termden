@@ -7,7 +7,6 @@ without one). Keep it to what users notice, one line each.
 
 ## v0.12.1
 
-- Phone: an opencode chat that termden cannot read says why (opencode's database not found, an opencode version that stores sessions differently, or no session for that tile yet) instead of staying empty
 - Phone: pairing scans with a QR scanner built into the app; it asks for the camera itself and no longer needs a Google Play services download
 - Phone: a connection error clears itself once the app gets through again, and "termden on the PC is too old" only shows when it is
 

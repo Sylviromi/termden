@@ -563,14 +563,6 @@ fn capture(harness: &str, lines: Option<&str>) -> Result<String, String> {
 /// new etag, a newline and the JSON.
 fn conversation(harness: &str, limit: Option<&str>, etag: Option<&str>) -> Result<String, String> {
     let mut turns = turns(harness, limit)?;
-    if turns.is_empty() {
-        let (id, kind, _) = harness_info(harness)?;
-        if kind == HarnessKind::OpenCode {
-            return Err(termden_core::conversation::opencode_empty_reason(
-                termden_core::HarnessId::new(id),
-            ));
-        }
-    }
     for turn in &mut turns {
         for url in &mut turn.images {
             *url = hash(url);
