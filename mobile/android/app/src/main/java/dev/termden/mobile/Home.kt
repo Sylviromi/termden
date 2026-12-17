@@ -64,6 +64,7 @@ fun HomeScreen(model: AppModel) {
             IconButton(onClick = { settings = true }) { Icon(Icons.Default.Settings, "Settings") }
         }
         ErrorBanner(model)
+        if (!model.stateLoaded) LoadingScreen() else
         LazyColumn(Modifier.fillMaxSize(), contentPadding = androidx.compose.foundation.layout.PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             if (model.updateBuild != null) item { UpdateCard(model) }
             for (ws in shown) {

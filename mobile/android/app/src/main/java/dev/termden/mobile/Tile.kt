@@ -127,7 +127,7 @@ fun TileScreen(model: AppModel, id: Long) {
         ErrorBanner(model)
         Chat(model, h, opened, Modifier.weight(1f)) { lightbox = it }
         model.prompt?.let { Ask(model, it) }
-        Composer(model, h)
+        Composer(model, id, h)
     }
     if (menu && h != null) HarnessMenu(model, h) { menu = false }
     lightbox?.let { key -> model.images[key]?.let { Lightbox(it) { lightbox = null } } }
@@ -139,6 +139,10 @@ private fun Chat(model: AppModel, h: Harness?, opened: MutableMap<String, Boolea
     // A queued prompt (typed while the agent was busy) is pinned to the
     // bottom in the order typed, tracking its real state, rather than
     // stranded wherever it fell chronologically.
+    if (!model.chatLoaded) {
+        LoadingScreen(modifier.fillMaxWidth())
+        return
+    }
     val list = entries(model.turns.filter { !it.queued })
     val queued = model.turns.filter { it.queued }
     // Newest first in a reversed list: the chat stays anchored to the bottom,
@@ -279,15 +283,21 @@ private fun Ask(model: AppModel, prompt: Prompt) {
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun Composer(model: AppModel, h: Harness?) {
+private fun Composer(model: AppModel, id: Long, h: Harness?) {
     val p = LocalPalette.current
-    var text by remember(h?.id) { mutableStateOf("") }
+    // Kept in the model, not just here, so leaving the tile and coming back
+    // does not drop what was typed but not sent.
+    var text by remember(id) { mutableStateOf(model.drafts[id] ?: "") }
+    fun setText(it: String) {
+        text = it
+        if (it.isEmpty()) model.drafts.remove(id) else model.drafts[id] = it
+    }
     var menu by remember { mutableStateOf(false) }
     // With nothing typed, the button stops a working agent instead.
     val stopping = text.isBlank() && h?.status == "working"
     Row(Modifier.fillMaxWidth().background(p.mantle).padding(8.dp), verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         BasicTextField(
-            text, { text = it },
+            text, ::setText,
             Modifier.weight(1f).clip(RoundedCornerShape(12.dp)).background(p.base).padding(horizontal = 12.dp, vertical = 12.dp),
             textStyle = TextStyle(color = p.text, fontSize = 15.sp),
             cursorBrush = SolidColor(p.blue),
@@ -306,7 +316,7 @@ private fun Composer(model: AppModel, h: Harness?) {
                             if (stopping) model.interrupt()
                             else if (text.isNotBlank()) {
                                 model.say(text, interrupt = false)
-                                text = ""
+                                setText("")
                             }
                         },
                         // Holding Send offers to interrupt the agent first.
@@ -321,7 +331,7 @@ private fun Composer(model: AppModel, h: Harness?) {
                 DropdownMenuItem({ Text("Interrupt and send", fontWeight = FontWeight.SemiBold) }, onClick = {
                     menu = false
                     model.say(text, interrupt = true)
-                    text = ""
+                    setText("")
                 })
             }
         }

@@ -26,6 +26,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -59,7 +60,7 @@ fun App(model: AppModel) {
     TermdenTheme(p) {
         Box(Modifier.fillMaxSize().background(p.crust).safeDrawingPadding()) {
             when (val screen = model.screen) {
-                Screen.Loading -> {}
+                Screen.Loading -> LoadingScreen()
                 Screen.Pair -> PairScreen(model)
                 Screen.Home -> HomeScreen(model)
                 is Screen.Tile -> {
@@ -68,6 +69,15 @@ fun App(model: AppModel) {
                 }
             }
         }
+    }
+}
+
+/** A centered spinner, for a screen or pane with nothing to show yet. */
+@Composable
+fun LoadingScreen(modifier: Modifier = Modifier.fillMaxSize()) {
+    val p = LocalPalette.current
+    Box(modifier, contentAlignment = Alignment.Center) {
+        CircularProgressIndicator(color = p.blue)
     }
 }
 

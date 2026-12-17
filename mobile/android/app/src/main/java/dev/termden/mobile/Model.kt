@@ -130,6 +130,9 @@ class AppModel(private val app: Termden) {
         private set
     var active by mutableStateOf(0L)
     var workspaces by mutableStateOf(listOf<Workspace>())
+    /** Whether the first `wait-state` reply has arrived, to tell "still
+     *  loading" from "really no workspaces" on the home screen. */
+    var stateLoaded by mutableStateOf(false)
     var linkDown by mutableStateOf(false)
     /** An action's error: stays until the screen changes. */
     var error by mutableStateOf("")
@@ -139,11 +142,16 @@ class AppModel(private val app: Termden) {
 
     // The open tile.
     var turns by mutableStateOf(listOf<Turn>())
+    /** Whether the open tile's first `conversation` reply has arrived, to
+     *  tell "still loading" from "really no messages". */
+    var chatLoaded by mutableStateOf(false)
     var chatLimit by mutableStateOf(CHAT_TURNS)
     var prompt by mutableStateOf<Prompt?>(null)
     var contextPercent by mutableStateOf<Int?>(null)
     var pending by mutableStateOf<Pending?>(null)
     val images = mutableStateMapOf<String, ImageBitmap>()
+    /** Unsent text per tile, kept across leaving and reopening it. */
+    val drafts = mutableStateMapOf<Long, String>()
 
     // App updates.
     var updateBuild by mutableStateOf<Long?>(null)
@@ -241,6 +249,7 @@ class AppModel(private val app: Termden) {
                     val before = harness(tile)?.status
                     active = a
                     workspaces = ws
+                    stateLoaded = true
                     if (tile != null && harness(tile)?.status != before) refreshPrompt()
                     checkUpdate()
                 } catch (e: Failure) {
@@ -259,6 +268,7 @@ class AppModel(private val app: Termden) {
                     val reply = call("conversation $id $chatLimit $chatEtag wait")
                     if (!isActive || tile != id) return@launch
                     loopError = ""
+                    chatLoaded = true
                     if (reply != "same") {
                         val cut = reply.indexOf('\n')
                         chatEtag = reply.substring(0, cut)
@@ -319,6 +329,7 @@ class AppModel(private val app: Termden) {
     fun openTile(id: Long) {
         chatEtag = "-"
         turns = emptyList()
+        chatLoaded = false
         chatLimit = CHAT_TURNS
         prompt = null
         pending = null
