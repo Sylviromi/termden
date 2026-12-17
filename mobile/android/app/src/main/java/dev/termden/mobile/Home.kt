@@ -71,7 +71,6 @@ fun HomeScreen(model: AppModel) {
                 item(key = "ws${ws.id}") {
                     Row(Modifier.padding(top = 14.dp, bottom = 2.dp), verticalAlignment = Alignment.CenterVertically) {
                         Text(ws.name.uppercase(), Modifier.weight(1f), color = p.subtext, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 0.8.sp)
-                        if (ws.id == model.active) Text("on screen", color = p.blue, fontSize = 12.sp)
                     }
                 }
                 if (ws.agents.isEmpty()) item { Text("No agents yet.", color = p.subtext, fontSize = 13.sp) }
