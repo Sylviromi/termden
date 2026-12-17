@@ -153,10 +153,15 @@ class AppModel(private val app: Termden) {
     /** Unsent text per tile, kept across leaving and reopening it. */
     val drafts = mutableStateMapOf<Long, String>()
 
-    // App updates.
+    // App updates: a header button next to Settings opens a popup with the
+    // notes, an Update button, then a progress bar, like the PC.
     var updateBuild by mutableStateOf<Long?>(null)
-    var updateText by mutableStateOf("")
+    var updateNotes by mutableStateOf("")
+    var updateOpen by mutableStateOf(false)
+    var updateError by mutableStateOf("")
     var updating by mutableStateOf(false)
+    var updateRead by mutableStateOf(0UL)
+    var updateTotal by mutableStateOf(0UL)
 
     private var visible = false
     private var stateJob: Job? = null
@@ -518,8 +523,9 @@ class AppModel(private val app: Termden) {
         updateChecked = System.currentTimeMillis()
         scope.launch {
             try {
-                updateBuild = io { phone.updateAvailable() }?.toLong()
-                if (updateBuild != null && !updating) updateText = "A new version of the app is available (build $updateBuild)."
+                val offer = io { phone.updateAvailable() }
+                updateBuild = offer?.build?.toLong()
+                updateNotes = offer?.notes ?: ""
             } catch (e: PhoneException) {
                 // Offline: try again on a later look.
                 updateChecked = 0
@@ -530,24 +536,26 @@ class AppModel(private val app: Termden) {
     fun installUpdate(context: Context) {
         if (updating) return
         updating = true
-        updateText = "Connecting to the update server..."
+        updateError = ""
+        updateRead = 0UL
+        updateTotal = 0UL
         val progress = scope.launch {
             while (isActive) {
                 delay(400)
                 val p = phone.downloadProgress()
-                val mb = { n: ULong -> "%.1f".format(n.toDouble() / (1024 * 1024)) }
-                if (p.read > 0u) updateText = if (p.total > 0u) "Downloading... ${mb(p.read)} / ${mb(p.total)} MB" else "Downloading... ${mb(p.read)} MB"
+                updateRead = p.read
+                updateTotal = p.total
             }
         }
         scope.launch {
             try {
                 val path = io { phone.downloadUpdate() }
                 progress.cancel()
-                updateText = "Downloaded. Confirm the install in the dialog."
                 install(context, path)
+                updateOpen = false
             } catch (e: PhoneException) {
                 progress.cancel()
-                updateText = "Update failed: ${e.message}"
+                updateError = e.message ?: "failed"
             } finally {
                 updating = false
             }

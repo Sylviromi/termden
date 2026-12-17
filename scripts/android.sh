@@ -58,12 +58,29 @@ echo "built $OUT/termden.apk (build $TERMDEN_APP_BUILD)"
 
 DEST=${TERMDEN_APP_DEST-$( [ "$TARGET" = aarch64 ] && echo rivy-heart:/var/lib/termden-app )}
 [ -n "$DEST" ] || exit 0
-printf '{"build":%s,"abi":"%s","sha256":"%s"}\n' "$TERMDEN_APP_BUILD" "$TARGET" \
-  "$(sha256sum "$OUT/termden.apk" | cut -d' ' -f1)" > "$OUT/build.json"
+
+# Notes for the phone's update popup: commits touching mobile/ since the
+# build this script last published, remembered in LASTBUILD.
+LASTBUILD=$KEYDIR/android-last-build
+PREV=$(cat "$LASTBUILD" 2>/dev/null)
+if [ -n "$PREV" ] && [ "$PREV" -lt "$TERMDEN_APP_BUILD" ] 2>/dev/null; then
+  NOTES=$(git -C "$ROOT" log --format='- %s' "HEAD~$((TERMDEN_APP_BUILD - PREV))..HEAD" -- mobile/)
+else
+  NOTES=$(git -C "$ROOT" log -1 --format='- %s' -- mobile/)
+fi
+[ -n "$NOTES" ] || NOTES="- Bug fixes and improvements"
+NOTES=$(echo "$NOTES" | sed -E 's/^- [a-z]+\(mobile\): /- /')
+
+python3 -c '
+import json, sys
+build, abi, sha256, notes = sys.argv[1:5]
+print(json.dumps({"build": int(build), "abi": abi, "sha256": sha256, "notes": notes}))
+' "$TERMDEN_APP_BUILD" "$TARGET" "$(sha256sum "$OUT/termden.apk" | cut -d' ' -f1)" "$NOTES" > "$OUT/build.json"
 HOST=${DEST%%:*} DIR=${DEST#*:}
 ssh "$HOST" "mkdir -p '$DIR/.upload'"
 scp -q "$OUT/termden.apk" "$OUT/build.json" "$HOST:$DIR/.upload/"
 # The APK goes in before build.json, so a phone never fetches a half-written
 # or older APK for a new build number.
 ssh "$HOST" "chmod 644 '$DIR/.upload/'* && mv '$DIR/.upload/termden.apk' '$DIR/termden.apk' && mv '$DIR/.upload/build.json' '$DIR/build.json'"
+echo "$TERMDEN_APP_BUILD" > "$LASTBUILD"
 echo "published build $TERMDEN_APP_BUILD for $TARGET phones to $DEST"

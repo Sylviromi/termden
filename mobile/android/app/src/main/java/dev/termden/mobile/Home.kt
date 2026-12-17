@@ -16,12 +16,16 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -30,6 +34,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -64,12 +69,17 @@ fun HomeScreen(model: AppModel) {
         Bar {
             Text(model.host, Modifier.weight(1f).padding(start = 12.dp), fontSize = 18.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
             LinkPill(model)
+            if (model.updateBuild != null) {
+                Box {
+                    IconButton(onClick = { model.updateOpen = true }) { Icon(Icons.Default.Refresh, "Update available", tint = p.green) }
+                    Box(Modifier.align(Alignment.TopEnd).padding(top = 8.dp, end = 8.dp).size(6.dp).clip(CircleShape).background(p.green))
+                }
+            }
             IconButton(onClick = { settings = true }) { Icon(Icons.Default.Settings, "Settings") }
         }
         ErrorBanner(model)
         if (!model.stateLoaded) LoadingScreen() else
         LazyColumn(Modifier.fillMaxSize(), contentPadding = androidx.compose.foundation.layout.PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (model.updateBuild != null) item { UpdateCard(model) }
             for (ws in shown) {
                 item(key = "ws${ws.id}") {
                     Row(Modifier.padding(top = 14.dp, bottom = 2.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -111,6 +121,7 @@ fun HomeScreen(model: AppModel) {
     }
     if (settings) SettingsSheet(model) { settings = false }
     menu?.let { h -> HarnessMenu(model, h) { menu = null } }
+    if (model.updateOpen && model.updateBuild != null) UpdateSheet(model) { model.updateOpen = false }
 }
 
 /** A row on the home screen: tap opens it, a long press offers its menu. */
@@ -145,17 +156,46 @@ fun HarnessRow(model: AppModel, h: Harness, onOpen: () -> Unit, onMenu: () -> Un
     }
 }
 
+/** The update popup: notes, then an Update button, then a progress bar,
+ *  like the PC's header-button popup (`crates/app/src/update.rs`). Android's
+ *  own installer takes over once the APK is downloaded. */
 @Composable
-fun UpdateCard(model: AppModel) {
+fun UpdateSheet(model: AppModel, onDismiss: () -> Unit) {
     val p = LocalPalette.current
     val context = LocalContext.current
-    Row(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(p.base).border(1.dp, p.surface0, RoundedCornerShape(12.dp)).padding(start = 14.dp, end = 10.dp, top = 10.dp, bottom = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        Text(model.updateText, Modifier.weight(1f), fontSize = 13.sp)
-        Button(onClick = { model.installUpdate(context) }, enabled = !model.updating) { Text("Install") }
+    val build = model.updateBuild
+    Sheet("Update available", onDismiss) {
+        Text("termden phone, build $build", color = p.subtext, fontSize = 12.sp)
+        val lines = model.updateNotes.lines().map { it.trim() }.filter { it.isNotEmpty() }
+        Column(
+            Modifier.fillMaxWidth().heightIn(max = 240.dp).verticalScroll(rememberScrollState()).padding(vertical = 4.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            if (lines.isEmpty()) Text("A new version of the app is ready.", color = p.subtext, fontSize = 13.sp)
+            for (line in lines) {
+                val item = line.removePrefix("- ").removePrefix("* ")
+                if (item != line) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("•", color = p.green)
+                    Text(item, Modifier.weight(1f), fontSize = 13.sp)
+                } else Text(line, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+            }
+        }
+        if (model.updating) {
+            val fraction = if (model.updateTotal > 0UL) model.updateRead.toFloat() / model.updateTotal.toFloat() else 0f
+            LinearProgressIndicator(
+                progress = { fraction },
+                modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(4.dp)),
+                color = p.green, trackColor = p.surface0,
+            )
+            val mb = { n: ULong -> "%.1f".format(n.toDouble() / (1024 * 1024)) }
+            Text(
+                if (model.updateTotal > 0UL) "${mb(model.updateRead)} / ${mb(model.updateTotal)} MB" else "${mb(model.updateRead)} MB",
+                color = p.overlay, fontSize = 11.sp,
+            )
+        } else {
+            if (model.updateError.isNotEmpty()) Text("Update failed: ${model.updateError}. Try again?", color = p.red, fontSize = 12.sp)
+            Button(onClick = { model.installUpdate(context) }, modifier = Modifier.fillMaxWidth()) { Text(if (model.updateError.isNotEmpty()) "Try again" else "Update") }
+        }
     }
 }
 

@@ -78,6 +78,14 @@ pub struct Progress {
     pub total: u64,
 }
 
+/// A newer build on the update server: its number and what changed, for the
+/// same header-button-and-popup update flow as the PC.
+#[derive(uniffi::Record)]
+pub struct UpdateOffer {
+    pub build: u64,
+    pub notes: String,
+}
+
 /// Posts an Android notification; `harness` (0: none) is opened when tapped.
 #[uniffi::export(with_foreign)]
 pub trait Alerts: Send + Sync {
@@ -275,8 +283,8 @@ impl Phone {
     }
 
     /// The newer build the update server has for this phone, if any.
-    pub fn update_available(&self) -> R<Option<u64>> {
-        Ok(self.offer()?.map(|o| o.build))
+    pub fn update_available(&self) -> R<Option<UpdateOffer>> {
+        Ok(self.offer()?.map(|o| UpdateOffer { build: o.build, notes: o.notes }))
     }
 
     /// Download the newer build and check it; returns the APK's path for
@@ -489,6 +497,8 @@ struct Offer {
     build: u64,
     abi: String,
     sha256: String,
+    #[serde(default)]
+    notes: String,
 }
 
 fn identity(p: &Pairing) -> R<Identity> {
