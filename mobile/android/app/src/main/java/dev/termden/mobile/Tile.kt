@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -145,9 +146,13 @@ private fun Chat(model: AppModel, h: Harness?, opened: MutableMap<String, Boolea
     }
     val list = entries(model.turns.filter { !it.queued })
     val queued = model.turns.filter { it.queued }
+    val listState = rememberLazyListState()
+    // Sending pins a fresh Pending instance; jump to the bottom (index 0,
+    // reverseLayout) so what was just sent is not left off-screen below.
+    LaunchedEffect(model.pending) { if (model.pending != null) listState.animateScrollToItem(0) }
     // Newest first in a reversed list: the chat stays anchored to the bottom,
     // and earlier turns load above without moving what is on screen.
-    LazyColumn(modifier.fillMaxWidth(), reverseLayout = true, contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.Bottom)) {
+    LazyColumn(modifier.fillMaxWidth(), state = listState, reverseLayout = true, contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.Bottom)) {
         if (h?.status == "working") item { Text("Working...", color = p.blue, fontSize = 13.sp) }
         model.pending?.let { pending -> item { UserBubble(pending.text, if (pending.sent) null else "Sending") } }
         items(queued.withIndex().toList().asReversed(), key = { (i, t) -> "queued|$i|${t.text}" }) { (_, t) -> UserBubble(t.text, dashed = true) }
@@ -304,8 +309,12 @@ private fun Composer(model: AppModel, id: Long, h: Harness?) {
             maxLines = 6,
             keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
             decorationBox = { field ->
-                if (text.isEmpty()) Text("Message", color = p.overlay, fontSize = 15.sp)
-                field()
+                // Box, not bare siblings: without it, the empty placeholder's
+                // width could outsize the field's own, widening the box.
+                Box(Modifier.fillMaxWidth()) {
+                    if (text.isEmpty()) Text("Message", color = p.overlay, fontSize = 15.sp)
+                    field()
+                }
             },
         )
         Box {
