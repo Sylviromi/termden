@@ -36,7 +36,7 @@ esac
 TRIPLE=$TARGET-linux-android
 CLANG=$NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/${TRIPLE}26-clang
 ENV_TRIPLE=$(echo "$TRIPLE" | tr 'a-z-' 'A-Z_')
-export "CARGO_TARGET_${ENV_TRIPLE}_LINKER=$CLANG" "CC_$(echo "$TRIPLE" | tr - _)=$CLANG"
+export "CARGO_TARGET_${ENV_TRIPLE}_LINKER=$CLANG" "CC_$(echo "$TRIPLE" | tr '-' '_')=$CLANG"
 cd "$ROOT/mobile/core"
 nice -n 19 cargo build --release --target "$TRIPLE"
 JNI=$ROOT/mobile/android/app/src/main/jniLibs

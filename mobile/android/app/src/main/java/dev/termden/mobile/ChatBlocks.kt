@@ -149,7 +149,7 @@ fun ToolBubble(turn: Turn, open: Boolean, onToggle: () -> Unit, extra: @Composab
             ToolIcon(turn, 22)
             Column(Modifier.weight(1f, fill = false)) {
                 Text(turn.tool ?: "tool", fontSize = 12.sp, fontWeight = FontWeight.Medium, color = if (turn.error) p.red else p.overlay)
-                Text(turn.text, color = p.overlay, fontSize = 11.sp, fontFamily = FontFamily.Monospace, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (open) Text(turn.text, color = p.overlay, fontSize = 11.sp, fontFamily = FontFamily.Monospace, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             if (turn.error) Text("failed", color = p.red, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
             if (canOpen) Chevron(open)

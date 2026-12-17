@@ -47,7 +47,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.drawOutline
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -60,6 +66,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -138,8 +145,8 @@ private fun Chat(model: AppModel, h: Harness?, opened: MutableMap<String, Boolea
     // and earlier turns load above without moving what is on screen.
     LazyColumn(modifier.fillMaxWidth(), reverseLayout = true, contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.Bottom)) {
         if (h?.status == "working") item { Text("Working...", color = p.blue, fontSize = 13.sp) }
-        model.pending?.let { pending -> item { UserBubble(pending.text, if (pending.sent) "Sent" else "Sending") } }
-        items(queued.withIndex().toList().asReversed(), key = { (i, t) -> "queued|$i|${t.text}" }) { (_, t) -> UserBubble(t.text, "Queued") }
+        model.pending?.let { pending -> item { UserBubble(pending.text, if (pending.sent) null else "Sending") } }
+        items(queued.withIndex().toList().asReversed(), key = { (i, t) -> "queued|$i|${t.text}" }) { (_, t) -> UserBubble(t.text, dashed = true) }
         // Keyed by position (in oldest-first order, stable as new turns
         // append) and content, so a shrinking list (e.g. /clear) removes the
         // right rows instead of reusing slots for different turns.
@@ -166,12 +173,22 @@ private fun Chat(model: AppModel, h: Harness?, opened: MutableMap<String, Boolea
     }
 }
 
+/** A dashed outline following `shape`, for a bubble that has not sent yet. */
+private fun Modifier.dashedBorder(color: Color, width: Dp, shape: Shape) = drawWithContent {
+    drawContent()
+    val outline = shape.createOutline(size, layoutDirection, this)
+    drawOutline(outline, color = color, style = Stroke(width.toPx(), pathEffect = PathEffect.dashPathEffect(floatArrayOf(8f, 6f))))
+}
+
 @Composable
-private fun UserBubble(text: String, label: String? = null) {
+private fun UserBubble(text: String, label: String? = null, dashed: Boolean = false) {
     val p = LocalPalette.current
+    val shape = RoundedCornerShape(16.dp, 16.dp, 6.dp, 16.dp)
     Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
         Column(
-            Modifier.widthIn(max = 320.dp).clip(RoundedCornerShape(16.dp, 16.dp, 6.dp, 16.dp)).background(p.surface0).padding(horizontal = 13.dp, vertical = 10.dp),
+            Modifier.widthIn(max = 320.dp).clip(shape)
+                .then(if (dashed) Modifier.dashedBorder(p.subtext, 1.5.dp, shape) else Modifier.background(p.surface0))
+                .padding(horizontal = 13.dp, vertical = 10.dp),
             horizontalAlignment = Alignment.End,
         ) {
             Text(text, fontSize = 15.sp)
