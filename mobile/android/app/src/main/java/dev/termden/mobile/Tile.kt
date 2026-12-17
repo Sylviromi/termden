@@ -155,8 +155,8 @@ private fun Chat(model: AppModel, h: Harness?, opened: MutableMap<String, Boolea
     // and earlier turns load above without moving what is on screen.
     LazyColumn(modifier.fillMaxWidth(), state = listState, reverseLayout = true, contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.Bottom)) {
         if (h?.status == "working") item { Text("Working...", color = p.blue, fontSize = 13.sp) }
-        model.pending?.let { pending -> item { UserBubble(pending.text, if (pending.sent) null else "Sending") } }
-        items(queued.withIndex().toList().asReversed(), key = { (i, t) -> "queued|$i|${t.text}" }) { (_, t) -> UserBubble(t.text, dashed = true) }
+        model.pending?.let { pending -> item { UserBubble(pending.text, if (pending.sent) null else Dash.Sending) } }
+        items(queued.withIndex().toList().asReversed(), key = { (i, t) -> "queued|$i|${t.text}" }) { (_, t) -> UserBubble(t.text, Dash.Queued) }
         // Keyed by position (in oldest-first order, stable as new turns
         // append) and content, so a shrinking list (e.g. /clear) removes the
         // right rows instead of reusing slots for different turns.
@@ -184,25 +184,35 @@ private fun Chat(model: AppModel, h: Harness?, opened: MutableMap<String, Boolea
 }
 
 /** A dashed outline following `shape`, for a bubble that has not sent yet. */
-private fun Modifier.dashedBorder(color: Color, width: Dp, shape: Shape) = drawWithContent {
+private fun Modifier.dashedBorder(color: Color, width: Dp, shape: Shape, on: Float, off: Float) = drawWithContent {
     drawContent()
     val outline = shape.createOutline(size, layoutDirection, this)
-    drawOutline(outline, color = color, style = Stroke(width.toPx(), pathEffect = PathEffect.dashPathEffect(floatArrayOf(8f, 6f))))
+    drawOutline(outline, color = color, style = Stroke(width.toPx(), pathEffect = PathEffect.dashPathEffect(floatArrayOf(on, off))))
 }
 
+/** Not sent yet (tight blue dashes), or queued behind a busy agent (wider,
+ *  dimmer dashes) — no label text, so the bubble does not resize as either
+ *  state resolves into a real message. */
+private enum class Dash { Sending, Queued }
+
 @Composable
-private fun UserBubble(text: String, label: String? = null, dashed: Boolean = false) {
+private fun UserBubble(text: String, dash: Dash? = null) {
     val p = LocalPalette.current
     val shape = RoundedCornerShape(16.dp, 16.dp, 6.dp, 16.dp)
     Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
         Column(
             Modifier.widthIn(max = 320.dp).clip(shape)
-                .then(if (dashed) Modifier.dashedBorder(p.subtext, 1.5.dp, shape) else Modifier.background(p.surface0))
+                .then(
+                    when (dash) {
+                        Dash.Sending -> Modifier.dashedBorder(p.blue, 1.5.dp, shape, 4f, 4f)
+                        Dash.Queued -> Modifier.dashedBorder(p.subtext, 1.5.dp, shape, 8f, 6f)
+                        null -> Modifier.background(p.surface0)
+                    },
+                )
                 .padding(horizontal = 13.dp, vertical = 10.dp),
             horizontalAlignment = Alignment.End,
         ) {
             Text(text, fontSize = 15.sp)
-            label?.let { Text(it, color = p.subtext, fontSize = 11.sp) }
         }
     }
 }
@@ -225,7 +235,7 @@ private fun TurnView(model: AppModel, turn: Turn, opened: MutableMap<String, Boo
             Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp, 16.dp, 16.dp, 6.dp)).background(p.base).padding(horizontal = 13.dp, vertical = 10.dp)) {
                 Clamp(expanded, { overflow = it }) { Markdown(turn.text) }
                 if (overflow && !expanded) {
-                    Text("Show more", Modifier.clickable { opened[k] = true }.padding(top = 8.dp), color = p.blue, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    Text("Show more", Modifier.clickable { opened[k] = true }.padding(top = 2.dp), color = p.blue, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                 }
                 Images(model, turn, onImage)
             }
@@ -304,11 +314,16 @@ private fun Composer(model: AppModel, id: Long, h: Harness?) {
     var menu by remember { mutableStateOf(false) }
     // With nothing typed, the button stops a working agent instead.
     val stopping = text.isBlank() && h?.status == "working"
+    // One TextStyle for both the field and its placeholder: Text() otherwise
+    // keeps the ambient line height when only fontSize is overridden, taller
+    // than the field's own, so the empty box (placeholder shown) was taller
+    // than the field once it had real text (placeholder gone) in it.
+    val textStyle = TextStyle(color = p.text, fontSize = 15.sp)
     Row(Modifier.fillMaxWidth().background(p.mantle).padding(8.dp), verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         BasicTextField(
             text, ::setText,
             Modifier.weight(1f).clip(RoundedCornerShape(12.dp)).background(p.base).padding(horizontal = 12.dp, vertical = 10.dp),
-            textStyle = TextStyle(color = p.text, fontSize = 15.sp),
+            textStyle = textStyle,
             cursorBrush = SolidColor(p.blue),
             maxLines = 6,
             keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
@@ -316,7 +331,7 @@ private fun Composer(model: AppModel, id: Long, h: Harness?) {
                 // Box, not bare siblings: without it, the empty placeholder's
                 // width could outsize the field's own, widening the box.
                 Box(Modifier.fillMaxWidth()) {
-                    if (text.isEmpty()) Text("Message", color = p.overlay, fontSize = 15.sp)
+                    if (text.isEmpty()) Text("Message", style = textStyle.copy(color = p.overlay))
                     field()
                 }
             },
