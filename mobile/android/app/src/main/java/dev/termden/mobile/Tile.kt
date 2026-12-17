@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
@@ -232,11 +233,14 @@ private fun TurnView(model: AppModel, turn: Turn, opened: MutableMap<String, Boo
     }
 }
 
-/** Its content cut to about four lines unless `expanded`; reports whether
- *  anything was cut. */
+/** Its content cut to four lines (of `Markdown`'s default body text) unless
+ *  `expanded`; reports whether anything was cut. A flat pixel cutoff landed
+ *  mid-line as often as not, since it rarely lined up with the text's own
+ *  line height; this cuts at a multiple of it instead. */
 @Composable
 private fun Clamp(expanded: Boolean, onOverflow: (Boolean) -> Unit, content: @Composable () -> Unit) {
-    val max = with(LocalDensity.current) { 92.dp.roundToPx() }
+    val lineHeight = with(LocalDensity.current) { (15 * 1.45).sp.roundToPx() }
+    val max = lineHeight * 4
     Layout(content, Modifier.clipToBounds()) { measurables, constraints ->
         val placeable = measurables.first().measure(constraints.copy(minHeight = 0, maxHeight = Constraints.Infinity))
         onOverflow(placeable.height > max)
@@ -303,7 +307,7 @@ private fun Composer(model: AppModel, id: Long, h: Harness?) {
     Row(Modifier.fillMaxWidth().background(p.mantle).padding(8.dp), verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         BasicTextField(
             text, ::setText,
-            Modifier.weight(1f).clip(RoundedCornerShape(12.dp)).background(p.base).padding(horizontal = 12.dp, vertical = 12.dp),
+            Modifier.weight(1f).clip(RoundedCornerShape(12.dp)).background(p.base).padding(horizontal = 12.dp, vertical = 10.dp),
             textStyle = TextStyle(color = p.text, fontSize = 15.sp),
             cursorBrush = SolidColor(p.blue),
             maxLines = 6,
@@ -319,7 +323,7 @@ private fun Composer(model: AppModel, id: Long, h: Harness?) {
         )
         Box {
             Box(
-                Modifier.size(46.dp).clip(CircleShape).background(if (stopping) p.red else p.blue)
+                Modifier.size(42.dp).clip(CircleShape).background(if (stopping) p.red else p.blue)
                     .combinedClickable(
                         onClick = {
                             if (stopping) model.interrupt()
@@ -334,7 +338,9 @@ private fun Composer(model: AppModel, id: Long, h: Harness?) {
                 contentAlignment = Alignment.Center,
             ) {
                 if (stopping) Box(Modifier.size(14.dp).clip(RoundedCornerShape(2.dp)).background(p.crust))
-                else Icon(Icons.AutoMirrored.Filled.Send, "Send, hold to interrupt", tint = p.crust)
+                // The glyph's own drawn shape sits left of its bounding box's
+                // centre; nudge right so it looks centred in the circle.
+                else Icon(Icons.AutoMirrored.Filled.Send, "Send, hold to interrupt", tint = p.crust, modifier = Modifier.offset(x = 1.dp))
             }
             DropdownMenu(menu, { menu = false }, containerColor = p.surface0) {
                 DropdownMenuItem({ Text("Interrupt and send", fontWeight = FontWeight.SemiBold) }, onClick = {
