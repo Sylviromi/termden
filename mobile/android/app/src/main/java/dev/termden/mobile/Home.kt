@@ -25,6 +25,8 @@ import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -53,6 +55,7 @@ fun HomeScreen(model: AppModel) {
     var settings by remember { mutableStateOf(false) }
     var menu by remember { mutableStateOf<Harness?>(null) }
     var awayOpen by remember { mutableStateOf(false) }
+    var addMenu by remember { mutableStateOf<Long?>(null) }
     // Put away (unloaded) or empty workspaces fold into one list; tapping one
     // loads it. New workspaces come from the Home agent, not from here.
     val shown = model.workspaces.filter { !it.unloaded && (it.agents.isNotEmpty() || it.id == model.active) }
@@ -71,25 +74,20 @@ fun HomeScreen(model: AppModel) {
                 item(key = "ws${ws.id}") {
                     Row(Modifier.padding(top = 14.dp, bottom = 2.dp), verticalAlignment = Alignment.CenterVertically) {
                         Text(ws.name.uppercase(), Modifier.weight(1f), color = p.subtext, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 0.8.sp)
-                    }
-                }
-                if (ws.agents.isEmpty()) item { Text("No agents yet.", color = p.subtext, fontSize = 13.sp) }
-                items(ws.agents, key = { "h${it.id}" }) { h -> HarnessRow(model, h, onOpen = { model.openTile(h.id) }, onMenu = { menu = h }) }
-                item(key = "add${ws.id}") {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        for ((kind, label) in listOf("claude" to "Claude", "opencode" to "opencode")) {
-                            Row(
-                                Modifier.clip(RoundedCornerShape(12.dp)).border(1.dp, p.surface0, RoundedCornerShape(12.dp))
-                                    .clickable { model.add(kind, ws.id) }.padding(horizontal = 12.dp, vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Icon(Icons.Default.Add, null, Modifier.size(18.dp))
-                                Gap(w = 6)
-                                Text(label, fontSize = 13.sp)
+                        Box {
+                            IconButton(onClick = { addMenu = ws.id }, Modifier.size(28.dp)) {
+                                Icon(Icons.Default.Add, "Add an agent", tint = p.subtext, modifier = Modifier.size(18.dp))
+                            }
+                            DropdownMenu(addMenu == ws.id, { addMenu = null }, containerColor = p.surface0) {
+                                for ((kind, label) in listOf("claude" to "Claude", "opencode" to "opencode")) {
+                                    DropdownMenuItem({ Text(label) }, onClick = { addMenu = null; model.add(kind, ws.id) })
+                                }
                             }
                         }
                     }
                 }
+                if (ws.agents.isEmpty()) item { Text("No agents yet.", color = p.subtext, fontSize = 13.sp) }
+                items(ws.agents, key = { "h${it.id}" }) { h -> HarnessRow(model, h, onOpen = { model.openTile(h.id) }, onMenu = { menu = h }) }
             }
             if (away.isNotEmpty()) {
                 item(key = "away") {
