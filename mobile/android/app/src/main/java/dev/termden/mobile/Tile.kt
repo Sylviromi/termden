@@ -48,7 +48,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
@@ -59,15 +58,12 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.layout.Layout
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -233,7 +229,7 @@ private fun TurnView(model: AppModel, turn: Turn, opened: MutableMap<String, Boo
             var overflow by remember(k) { mutableStateOf(false) }
             val expanded = opened[k] == true
             Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp, 16.dp, 16.dp, 6.dp)).background(p.base).padding(horizontal = 13.dp, vertical = 10.dp)) {
-                Clamp(expanded, { overflow = it }) { Markdown(turn.text) }
+                AnswerPreview(turn.text, expanded) { overflow = it }
                 if (overflow && !expanded) {
                     Text("Show more", Modifier.clickable { opened[k] = true }.padding(top = 2.dp), color = p.blue, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                 }
@@ -243,19 +239,46 @@ private fun TurnView(model: AppModel, turn: Turn, opened: MutableMap<String, Boo
     }
 }
 
-/** Its content cut to four lines (of `Markdown`'s default body text) unless
- *  `expanded`; reports whether anything was cut. A flat pixel cutoff landed
- *  mid-line as often as not, since it rarely lined up with the text's own
- *  line height; this cuts at a multiple of it instead. */
+/** The answer in full once `expanded`; otherwise just its first block
+ *  (paragraph, heading, list or code), capped to four lines or items, with
+ *  the rest reported as cut. A flat pixel cutoff across the whole rendered
+ *  markdown landed mid-line as often as not, since headings, lists and code
+ *  each have their own line height; a block never does, and `Text`'s own
+ *  `maxLines` always breaks on a whole line within one. */
 @Composable
-private fun Clamp(expanded: Boolean, onOverflow: (Boolean) -> Unit, content: @Composable () -> Unit) {
-    val lineHeight = with(LocalDensity.current) { (15 * 1.45).sp.roundToPx() }
-    val max = lineHeight * 4
-    Layout(content, Modifier.clipToBounds()) { measurables, constraints ->
-        val placeable = measurables.first().measure(constraints.copy(minHeight = 0, maxHeight = Constraints.Infinity))
-        onOverflow(placeable.height > max)
-        val height = if (expanded) placeable.height else minOf(placeable.height, max)
-        layout(placeable.width, height) { placeable.place(0, 0) }
+private fun AnswerPreview(text: String, expanded: Boolean, onOverflow: (Boolean) -> Unit) {
+    val parsed = remember(text) { blocks(text) }
+    if (expanded) {
+        Markdown(text)
+        return
+    }
+    var cut = parsed.size > 1
+    when (val first = parsed.firstOrNull()) {
+        null -> onOverflow(cut)
+        is Block.Para -> Text(
+            inline(first.text), fontSize = 15.sp, lineHeight = (15 * 1.45).sp, maxLines = 4,
+            overflow = TextOverflow.Ellipsis,
+            onTextLayout = { onOverflow(cut || it.hasVisualOverflow) },
+        )
+        is Block.Heading -> Text(
+            inline(first.text), fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 4,
+            overflow = TextOverflow.Ellipsis,
+            onTextLayout = { onOverflow(cut || it.hasVisualOverflow) },
+        )
+        is Block.Code -> {
+            val lines = first.text.lines()
+            CodeBlock(lines.take(4).joinToString("\n"))
+            onOverflow(cut || lines.size > 4)
+        }
+        is Block.Items -> {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                for (item in first.items.take(4)) Row {
+                    Text("•", Modifier.padding(start = 4.dp, end = 8.dp), fontSize = 15.sp)
+                    Text(inline(item), fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+            onOverflow(cut || first.items.size > 4)
+        }
     }
 }
 
