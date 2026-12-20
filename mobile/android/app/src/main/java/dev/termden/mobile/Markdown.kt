@@ -15,10 +15,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -88,9 +91,9 @@ fun blocks(text: String): List<Block> {
     return out
 }
 
-private val INLINE = Regex("`[^`]+`|\\*\\*[^*]+\\*\\*")
+private val INLINE = Regex("`[^`]+`|\\*\\*[^*]+\\*\\*|https?://[^\\s`]+")
 
-/** `code` and **bold** inside a line. */
+/** `code`, **bold** and bare links inside a line. */
 @Composable
 fun inline(text: String): AnnotatedString {
     val p = LocalPalette.current
@@ -100,8 +103,18 @@ fun inline(text: String): AnnotatedString {
             for (m in INLINE.findAll(text)) {
                 append(text.substring(at, m.range.first))
                 val v = m.value
-                if (v.startsWith("`")) withStyle(SpanStyle(fontFamily = FontFamily.Monospace, fontSize = 13.sp, background = p.surface0)) { append(v.substring(1, v.length - 1)) }
-                else withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) { append(v.substring(2, v.length - 2)) }
+                when {
+                    v.startsWith("`") -> withStyle(SpanStyle(fontFamily = FontFamily.Monospace, fontSize = 13.sp, background = p.surface0)) { append(v.substring(1, v.length - 1)) }
+                    v.startsWith("**") -> withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) { append(v.substring(2, v.length - 2)) }
+                    else -> {
+                        // Trailing punctuation is usually sentence, not URL.
+                        val url = v.trimEnd('.', ',', ';', ':', '!', '?', ')')
+                        val start = length
+                        append(url)
+                        addLink(LinkAnnotation.Url(url, TextLinkStyles(SpanStyle(color = p.blue, textDecoration = TextDecoration.Underline))), start, length)
+                        append(v.substring(url.length))
+                    }
+                }
                 at = m.range.last + 1
             }
             append(text.substring(at))

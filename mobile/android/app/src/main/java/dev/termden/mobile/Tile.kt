@@ -361,7 +361,8 @@ private fun Composer(model: AppModel, id: Long, h: Harness?) {
         )
         Box {
             Box(
-                Modifier.size(42.dp).clip(CircleShape).background(if (stopping) p.red else p.blue)
+                // Same height as the text field's single-line box (15sp text + 10dp*2 padding).
+                Modifier.size(38.dp).clip(CircleShape).background(if (stopping) p.red else p.blue)
                     .combinedClickable(
                         onClick = {
                             if (stopping) model.interrupt()
@@ -375,10 +376,10 @@ private fun Composer(model: AppModel, id: Long, h: Harness?) {
                     ),
                 contentAlignment = Alignment.Center,
             ) {
-                if (stopping) Box(Modifier.size(14.dp).clip(RoundedCornerShape(2.dp)).background(p.crust))
+                if (stopping) Box(Modifier.size(13.dp).clip(RoundedCornerShape(2.dp)).background(p.crust))
                 // The glyph's own drawn shape sits left of its bounding box's
                 // centre; nudge right so it looks centred in the circle.
-                else Icon(Icons.AutoMirrored.Filled.Send, "Send, hold to interrupt", tint = p.crust, modifier = Modifier.offset(x = 1.dp))
+                else Icon(Icons.AutoMirrored.Filled.Send, "Send, hold to interrupt", tint = p.crust, modifier = Modifier.size(20.dp).offset(x = 1.dp))
             }
             DropdownMenu(menu, { menu = false }, containerColor = p.surface0) {
                 DropdownMenuItem({ Text("Interrupt and send", fontWeight = FontWeight.SemiBold) }, onClick = {
