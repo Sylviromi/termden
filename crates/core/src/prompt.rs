@@ -16,6 +16,10 @@ pub struct Choice {
     pub label: String,
     /// Control lines for harness `h` that pick it, in order.
     pub lines: Vec<String>,
+    /// Picking it only opens a free-text reply: the phone asks for the text
+    /// and types it after `lines`.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub typed: bool,
 }
 
 /// The prompt on harness `h`'s `screen`, if any. `needs_input`: the agent
@@ -29,8 +33,8 @@ pub fn prompt(h: u32, screen: &str, needs_input: bool) -> Option<Prompt> {
         let choices = numbered
             .options
             .into_iter()
-            .filter(|(_, label)| !needs_typed_reply(label))
             .map(|(n, label)| Choice {
+                typed: needs_typed_reply(&label),
                 label,
                 lines: vec![format!("send {h} {n}")],
             })
@@ -48,6 +52,7 @@ pub fn prompt(h: u32, screen: &str, needs_input: bool) -> Option<Prompt> {
             choices: vec![Choice {
                 label: "Close".into(),
                 lines: vec![format!("key {h} escape")],
+                typed: false,
             }],
         });
     }
@@ -61,6 +66,7 @@ pub fn prompt(h: u32, screen: &str, needs_input: bool) -> Option<Prompt> {
                 Choice {
                     label,
                     lines: vec![format!("key {h} {}", keys.join(" "))],
+                    typed: false,
                 }
             })
             .collect();
@@ -74,10 +80,12 @@ pub fn prompt(h: u32, screen: &str, needs_input: bool) -> Option<Prompt> {
                 Choice {
                     label: "Confirm".into(),
                     lines: vec![format!("key {h} enter")],
+                    typed: false,
                 },
                 Choice {
                     label: "Cancel".into(),
                     lines: vec![format!("key {h} escape")],
+                    typed: false,
                 },
             ],
         }
@@ -85,11 +93,15 @@ pub fn prompt(h: u32, screen: &str, needs_input: bool) -> Option<Prompt> {
 }
 
 /// A choice that does not pick anything by itself but opens a free-text
-/// reply ("Chat about this", "No, and tell Claude what to do differently"):
-/// there is nowhere on the phone to type that follow-up, so it is left out.
+/// reply ("Chat about this", "No, and tell Claude what to do differently",
+/// "Type something").
 fn needs_typed_reply(label: &str) -> bool {
     let l = label.to_ascii_lowercase();
-    l == "chat about this" || l.contains("tell claude") || l.contains("tell it")
+    l == "chat about this"
+        || l.contains("tell claude")
+        || l.contains("tell it")
+        || l.contains("what to do differently")
+        || l.starts_with("type something")
 }
 
 /// Claude's `/btw` side question: an overlay with the question and its
@@ -368,7 +380,15 @@ mod tests {
 │   3. No, and tell Claude what to do differently (esc) │
 ╰──────────────────────────────╯";
         let p = prompt(7, screen, true).unwrap();
-        assert_eq!(labels(&p), ["Yes", "Yes, and don't ask again"]);
+        assert_eq!(
+            labels(&p),
+            [
+                "Yes",
+                "Yes, and don't ask again",
+                "No, and tell Claude what to do differently"
+            ]
+        );
+        assert!(p.choices[2].typed && !p.choices[1].typed);
         assert_eq!(
             p.question,
             "Bash command\ncargo build -p termden\nDo you want to proceed?"
@@ -392,7 +412,8 @@ Which approach?
   3. Chat about this
 Enter to select · Esc to cancel";
         let p = prompt(1, screen, false).unwrap();
-        assert_eq!(labels(&p), ["Fast", "Careful"]);
+        assert_eq!(labels(&p), ["Fast", "Careful", "Chat about this"]);
+        assert!(p.choices[2].typed);
         assert_eq!(p.question, "☐ Approach\nWhich approach?");
     }
 

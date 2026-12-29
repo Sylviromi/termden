@@ -56,6 +56,7 @@ const ALLOWED: &[&str] = &[
     "models",
     "model",
     "upload",
+    "pc-theme",
 ];
 /// Matches the phone's, so an `upload` line fits.
 const MAX_FRAME: usize = 16 << 20;
@@ -528,6 +529,8 @@ fn answer(line: &str) -> Vec<u8> {
         ["models", h] => Some(models(h)),
         ["model", h, choice] => Some(switch_model(h, choice)),
         ["upload", h, name, data] => Some(upload(h, name, data)),
+        // Read-only: the phone may follow the PC's theme, never set it.
+        ["pc-theme"] => Some(Ok(termden_core::Config::load().theme.0)),
         _ => None,
     };
     local
