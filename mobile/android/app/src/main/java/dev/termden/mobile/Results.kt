@@ -1,0 +1,187 @@
+package dev.termden.mobile
+
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Share
+import androidx.compose.material3.Button
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.launch
+
+/** Every result set agents showed, newest first. */
+@Composable
+fun ResultsScreen(model: AppModel) {
+    val p = LocalPalette.current
+    val sets = model.results
+    Column(Modifier.fillMaxSize()) {
+        PageBar("Results", { model.goHome() })
+        ErrorBanner(model)
+        when {
+            sets == null -> LoadingScreen()
+            sets.isEmpty() -> Text("No results yet. Agents show their work here.", Modifier.padding(18.dp), color = p.subtext, fontSize = 14.sp)
+            else -> LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 14.dp, end = 14.dp, bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                items(sets, key = { it.id }) { set -> ResultCard(model, set) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ResultCard(model: AppModel, set: ResultSet) {
+    val p = LocalPalette.current
+    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(p.base).clickable { model.openResult(set.id) }.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(Modifier.padding(horizontal = 2.dp)) {
+            Text(set.title.ifEmpty { "Results" }, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            val count = set.items.size
+            Text("${set.from}, ${set.time}, $count ${if (count == 1) "file" else "files"}", color = p.subtext, fontSize = 12.5.sp)
+        }
+        // The first few images as thumbnails.
+        val images = set.items.withIndex().filter { it.value.kind == "image" }.take(3)
+        if (images.isNotEmpty()) Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            for ((i, _) in images) {
+                LaunchedEffect(set.id, i) { model.resultImage(set.id, i) }
+                Box(Modifier.weight(1f).aspectRatio(1f).clip(RoundedCornerShape(10.dp)).background(p.crust)) {
+                    model.resultImages["${set.id}/$i"]?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
+                    if (model.resultGone.containsKey("${set.id}/$i")) Icon(Glyphs.Gallery, "Gone", Modifier.align(Alignment.Center), tint = p.overlay)
+                }
+            }
+            repeat(3 - images.size) { Box(Modifier.weight(1f)) }
+        }
+    }
+}
+
+/** One set: its files, images shown full width, and Share. */
+@Composable
+fun ResultScreen(model: AppModel, id: Long) {
+    val p = LocalPalette.current
+    val set = model.results?.firstOrNull { it.id == id }
+    var lightbox by remember { mutableStateOf<String?>(null) }
+    var sharing by remember { mutableStateOf(false) }
+    Column(Modifier.fillMaxSize()) {
+        PageBar(set?.title?.ifEmpty { "Results" } ?: "Results", { model.openResults() }) {
+            if (set != null) IconButton(onClick = { sharing = true }) { Icon(Icons.Default.Share, "Share a link", tint = p.subtext) }
+        }
+        ErrorBanner(model)
+        if (set == null) {
+            Text("This result set is gone.", Modifier.padding(18.dp), color = p.subtext)
+            return@Column
+        }
+        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 14.dp, end = 14.dp, bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            item {
+                Column(Modifier.padding(horizontal = 4.dp)) {
+                    Text("${set.from}, ${set.time}", color = p.subtext, fontSize = 13.sp)
+                    if (set.description.isNotBlank()) Text(set.description, Modifier.padding(top = 4.dp), fontSize = 14.sp)
+                }
+            }
+            itemsIndexed(set.items) { i, item ->
+                val key = "${set.id}/$i"
+                Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(p.base)) {
+                    if (item.kind == "image") {
+                        LaunchedEffect(key) { model.resultImage(set.id, i) }
+                        val bitmap = model.resultImages[key]
+                        if (bitmap != null) Image(bitmap, item.caption, Modifier.fillMaxWidth().heightIn(max = 520.dp).background(p.crust).clickable { lightbox = key }, contentScale = ContentScale.Fit)
+                        else Box(Modifier.fillMaxWidth().height(180.dp).background(p.crust), contentAlignment = Alignment.Center) {
+                            val gone = model.resultGone[key]
+                            if (gone != null) Text("Can't show it: $gone", Modifier.padding(16.dp), color = p.overlay, fontSize = 13.sp) else LoadingScreen(Modifier)
+                        }
+                    }
+                    Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+                        Text(item.caption.ifEmpty { item.name }, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                        if (item.description.isNotBlank()) Text(item.description, color = p.subtext, fontSize = 13.sp)
+                        if (item.kind != "image") Text("${item.name}: open it through a share link", color = p.overlay, fontSize = 12.sp, fontFamily = FontFamily.Monospace)
+                    }
+                }
+            }
+        }
+    }
+    if (sharing && set != null) ShareSheet(model, set) { sharing = false }
+    lightbox?.let { key -> model.resultImages[key]?.let { Lightbox(it) { lightbox = null } } }
+}
+
+/** How long the link lives, then the link itself, handed to Android's
+ *  share sheet. */
+@Composable
+private fun ShareSheet(model: AppModel, set: ResultSet, onDismiss: () -> Unit) {
+    val p = LocalPalette.current
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var busy by remember { mutableStateOf(false) }
+    var link by remember { mutableStateOf<String?>(null) }
+    var error by remember { mutableStateOf("") }
+    fun send(url: String) {
+        val intent = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, url).putExtra(Intent.EXTRA_SUBJECT, set.title)
+        context.startActivity(Intent.createChooser(intent, "Share ${set.title}"))
+    }
+    Sheet("Share a link", onDismiss) {
+        val shown = link
+        if (shown == null) {
+            Text("Anyone with the link can open this set until it expires. Then it is deleted from the server.", color = p.subtext, fontSize = 13.sp)
+            for ((label, hours) in listOf("1 hour" to 1, "1 day" to 24, "1 week" to 168)) {
+                SheetItem(if (busy) "$label..." else label) {
+                    if (busy) return@SheetItem
+                    busy = true
+                    error = ""
+                    scope.launch {
+                        try {
+                            val url = model.share(set.id, hours)
+                            link = url
+                            send(url)
+                        } catch (e: AppModel.Failure) {
+                            error = e.message ?: "sharing failed"
+                        }
+                        busy = false
+                    }
+                }
+            }
+            if (error.isNotEmpty()) Text(error, color = p.red, fontSize = 13.sp)
+        } else {
+            Text(shown, Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(p.base).padding(12.dp), fontFamily = FontFamily.Monospace, fontSize = 12.sp)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(onClick = {
+                    (context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("link", shown))
+                }, Modifier.weight(1f)) { Text("Copy") }
+                Button(onClick = { send(shown) }, Modifier.weight(1f)) { Text("Share") }
+            }
+        }
+    }
+}

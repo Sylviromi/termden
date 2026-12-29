@@ -52,10 +52,11 @@ import androidx.compose.ui.unit.sp
 
 /** A page's header: back, then its title. */
 @Composable
-fun PageBar(title: String, onBack: () -> Unit) {
+fun PageBar(title: String, onBack: () -> Unit, actions: @Composable () -> Unit = {}) {
     Row(Modifier.fillMaxWidth().height(60.dp).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
         IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") }
-        Text(title, fontSize = 19.sp, fontWeight = FontWeight.Bold)
+        Text(title, Modifier.weight(1f), fontSize = 19.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        actions()
     }
 }
 
@@ -74,7 +75,7 @@ fun SettingsScreen(model: AppModel) {
     var limits by remember { mutableStateOf(listOf<Limit>()) }
     LaunchedEffect(Unit) { limits = model.planLimits() }
     Column(Modifier.fillMaxSize()) {
-        PageBar("Settings") { model.goHome() }
+        PageBar("Settings", { model.goHome() })
         Column(Modifier.verticalScroll(rememberScrollState()).padding(start = 14.dp, end = 14.dp, bottom = 24.dp)) {
             Label("Connection")
             Grouped({
@@ -146,7 +147,7 @@ fun ThemesScreen(model: AppModel) {
     // Open on the current theme rather than the top of the list.
     LaunchedEffect(dark) { list.indexOfFirst { it.id == p.id }.takeIf { it >= 0 }?.let { grid.scrollToItem(it) } }
     Column(Modifier.fillMaxSize()) {
-        PageBar("Theme") { model.openSettings() }
+        PageBar("Theme", { model.openSettings() })
         Column(Modifier.padding(horizontal = 14.dp)) {
             Grouped({
                 GroupItem("Same as the PC", Glyphs.Monitor, sub = if (model.followPc) "Follows the theme picked on the PC" else "Off, using your pick below", onClick = { model.followPcTheme(!model.followPc) }) {

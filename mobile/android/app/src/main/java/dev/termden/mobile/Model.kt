@@ -54,6 +54,9 @@ data class Prompt(val question: String, val choices: List<Choice>)
 data class ModelOption(val id: String, val label: String, val detail: String?)
 data class Models(val current: String?, val options: List<ModelOption>)
 data class Limit(val label: String, val percent: Int)
+data class ResultItem(val caption: String, val description: String, val name: String, val kind: String)
+/** A result set an agent showed the user (the PC's `results`). */
+data class ResultSet(val id: Long, val from: String, val title: String, val description: String, val time: String, val items: List<ResultItem>)
 
 /** A message just typed, shown until the polled conversation has it. */
 data class Pending(val text: String, val sent: Boolean)
@@ -68,6 +71,8 @@ sealed interface Screen {
     data object Home : Screen
     data object Settings : Screen
     data object Themes : Screen
+    data object Results : Screen
+    data class Result(val id: Long) : Screen
     data class Tile(val id: Long) : Screen
 }
 
@@ -392,6 +397,62 @@ class AppModel(private val app: Termden) {
     fun openThemes() {
         screen = Screen.Themes
     }
+
+    // Results agents showed the user, viewed and shared from here.
+
+    var results by mutableStateOf<List<ResultSet>?>(null)
+    val resultImages = mutableStateMapOf<String, ImageBitmap>()
+    /** Images the PC could not send (deleted since, or too big). */
+    val resultGone = mutableStateMapOf<String, String>()
+    private val resultFetching = mutableSetOf<String>()
+
+    fun openResults() {
+        error = ""
+        screen = Screen.Results
+        scope.launch {
+            try {
+                val list = JSONArray(call("results"))
+                results = (0 until list.length()).map { i ->
+                    val s = list.getJSONObject(i)
+                    val items = s.getJSONArray("items")
+                    ResultSet(
+                        s.getLong("id"), s.optString("from"), s.optString("title"), s.optString("description"), s.optString("time"),
+                        (0 until items.length()).map { n ->
+                            val it = items.getJSONObject(n)
+                            ResultItem(it.optString("caption"), it.optString("description"), it.optString("name"), it.optString("kind"))
+                        },
+                    )
+                }
+            } catch (e: Failure) {
+                if (!e.linkLost) error = e.message ?: ""
+            }
+        }
+    }
+
+    fun openResult(id: Long) {
+        error = ""
+        screen = Screen.Result(id)
+    }
+
+    /** One image of a set, fetched from the PC once. */
+    fun resultImage(id: Long, index: Int) {
+        val key = "$id/$index"
+        if (resultImages.containsKey(key) || !resultFetching.add(key)) return
+        scope.launch {
+            try {
+                val bytes = Base64.decode(call("result-file $id $index"), Base64.DEFAULT)
+                val bitmap = io { BitmapFactory.decodeByteArray(bytes, 0, bytes.size) }
+                if (bitmap != null) resultImages[key] = bitmap.asImageBitmap() else resultGone[key] = "not an image the phone can show"
+            } catch (e: Exception) {
+                resultFetching.remove(key)
+                if (e is Failure && !e.linkLost) resultGone[key] = e.message ?: "unavailable"
+            }
+        }
+    }
+
+    /** A link to the set on the share server that dies after `hours`. */
+    // `wait`: the copy to the server may take longer than a plain reply.
+    suspend fun share(id: Long, hours: Int): String = call("share $id $hours wait").trim()
 
     fun loadEarlier() {
         val id = tile ?: return

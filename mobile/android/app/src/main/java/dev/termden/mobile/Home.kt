@@ -181,6 +181,7 @@ private fun HomeHeader(model: AppModel, shown: List<Workspace>) {
                 )
             }
         }
+        IconButton(onClick = { model.openResults() }) { Icon(Glyphs.Gallery, "Results", tint = p.subtext) }
         Box {
             IconButton(onClick = { model.openSettings() }) { Icon(Icons.Default.Settings, "Settings", tint = p.subtext) }
             if (model.updateBuild != null) Box(Modifier.align(Alignment.TopEnd).padding(top = 9.dp, end = 9.dp).size(8.dp).clip(CircleShape).background(p.green))

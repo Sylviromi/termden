@@ -71,6 +71,14 @@ fun App(model: AppModel) {
                     BackHandler { model.openSettings() }
                     ThemesScreen(model)
                 }
+                Screen.Results -> {
+                    BackHandler { model.goHome() }
+                    ResultsScreen(model)
+                }
+                is Screen.Result -> {
+                    BackHandler { model.openResults() }
+                    ResultScreen(model, screen.id)
+                }
                 is Screen.Tile -> {
                     BackHandler { model.goHome() }
                     TileScreen(model, screen.id)

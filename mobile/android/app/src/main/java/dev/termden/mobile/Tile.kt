@@ -543,7 +543,7 @@ private fun Composer(model: AppModel, id: Long, h: Harness?, placeholder: String
 
 /** An image full screen: pinch to zoom, drag to pan, tap to close. */
 @Composable
-private fun Lightbox(bitmap: androidx.compose.ui.graphics.ImageBitmap, onClose: () -> Unit) {
+fun Lightbox(bitmap: androidx.compose.ui.graphics.ImageBitmap, onClose: () -> Unit) {
     var scale by remember { mutableStateOf(1f) }
     var offset by remember { mutableStateOf(androidx.compose.ui.geometry.Offset.Zero) }
     val state = rememberTransformableState { zoom, pan, _ ->
