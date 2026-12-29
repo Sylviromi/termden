@@ -1,5 +1,8 @@
 package dev.termden.mobile
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -32,6 +35,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -335,58 +340,84 @@ private fun Composer(model: AppModel, id: Long, h: Harness?) {
         if (it.isEmpty()) model.drafts.remove(id) else model.drafts[id] = it
     }
     var menu by remember { mutableStateOf(false) }
+    var attachMenu by remember { mutableStateOf(false) }
+    val files = model.attachments[id].orEmpty()
+    val uploading = files.any { it.path == null }
+    val sendable = (text.isNotBlank() || files.isNotEmpty()) && !uploading
+    val photo = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { it?.let(model::attach) }
+    val document = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { it?.let(model::attach) }
     // With nothing typed, the button stops a working agent instead.
-    val stopping = text.isBlank() && h?.status == "working"
+    val stopping = text.isBlank() && files.isEmpty() && h?.status == "working"
     // One TextStyle for both the field and its placeholder: Text() otherwise
     // keeps the ambient line height when only fontSize is overridden, taller
     // than the field's own, so the empty box (placeholder shown) was taller
     // than the field once it had real text (placeholder gone) in it.
     val textStyle = TextStyle(color = p.text, fontSize = 15.sp)
-    Row(Modifier.fillMaxWidth().background(p.mantle).padding(8.dp), verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        BasicTextField(
-            text, ::setText,
-            Modifier.weight(1f).clip(RoundedCornerShape(12.dp)).background(p.base).padding(horizontal = 12.dp, vertical = 10.dp),
-            textStyle = textStyle,
-            cursorBrush = SolidColor(p.blue),
-            maxLines = 6,
-            keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
-            decorationBox = { field ->
-                // Box, not bare siblings: without it, the empty placeholder's
-                // width could outsize the field's own, widening the box.
-                Box(Modifier.fillMaxWidth()) {
-                    if (text.isEmpty()) Text("Message", style = textStyle.copy(color = p.overlay))
-                    field()
+    Column(Modifier.fillMaxWidth().background(p.mantle).padding(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        for (a in files) Row(Modifier.clip(RoundedCornerShape(12.dp)).background(p.base).padding(start = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(a.name, Modifier.weight(1f, fill = false), fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (a.path == null) Text("uploading", Modifier.padding(start = 8.dp), color = p.subtext, fontSize = 12.sp)
+            IconButton(onClick = { model.detach(id, a) }, Modifier.size(36.dp)) { Icon(Icons.Default.Close, "Remove ${a.name}", Modifier.size(18.dp)) }
+        }
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Box {
+                IconButton(onClick = { attachMenu = true }, Modifier.size(38.dp)) { Icon(Icons.Default.Add, "Attach") }
+                DropdownMenu(attachMenu, { attachMenu = false }, containerColor = p.surface0) {
+                    DropdownMenuItem({ Text("Photo") }, onClick = {
+                        attachMenu = false
+                        photo.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                    })
+                    DropdownMenuItem({ Text("Document") }, onClick = {
+                        attachMenu = false
+                        document.launch(arrayOf("*/*"))
+                    })
                 }
-            },
-        )
-        Box {
-            Box(
-                // Same height as the text field's single-line box (15sp text + 10dp*2 padding).
-                Modifier.size(38.dp).clip(CircleShape).background(if (stopping) p.red else p.blue)
-                    .combinedClickable(
-                        onClick = {
-                            if (stopping) model.interrupt()
-                            else if (text.isNotBlank()) {
-                                model.say(text, interrupt = false)
-                                setText("")
-                            }
-                        },
-                        // Holding Send offers to interrupt the agent first.
-                        onLongClick = { if (text.isNotBlank()) menu = true },
-                    ),
-                contentAlignment = Alignment.Center,
-            ) {
-                if (stopping) Box(Modifier.size(13.dp).clip(RoundedCornerShape(2.dp)).background(p.crust))
-                // The glyph's own drawn shape sits left of its bounding box's
-                // centre; nudge right so it looks centred in the circle.
-                else Icon(Icons.AutoMirrored.Filled.Send, "Send, hold to interrupt", tint = p.crust, modifier = Modifier.size(20.dp).offset(x = 1.dp))
             }
-            DropdownMenu(menu, { menu = false }, containerColor = p.surface0) {
-                DropdownMenuItem({ Text("Interrupt and send", fontWeight = FontWeight.SemiBold) }, onClick = {
-                    menu = false
-                    model.say(text, interrupt = true)
-                    setText("")
-                })
+            BasicTextField(
+                text, ::setText,
+                Modifier.weight(1f).clip(RoundedCornerShape(12.dp)).background(p.base).padding(horizontal = 12.dp, vertical = 10.dp),
+                textStyle = textStyle,
+                cursorBrush = SolidColor(p.blue),
+                maxLines = 6,
+                keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
+                decorationBox = { field ->
+                    // Box, not bare siblings: without it, the empty placeholder's
+                    // width could outsize the field's own, widening the box.
+                    Box(Modifier.fillMaxWidth()) {
+                        if (text.isEmpty()) Text("Message", style = textStyle.copy(color = p.overlay))
+                        field()
+                    }
+                },
+            )
+            Box {
+                Box(
+                    // Same height as the text field's single-line box (15sp text + 10dp*2 padding).
+                    Modifier.size(38.dp).clip(CircleShape).background(if (stopping) p.red else p.blue)
+                        .combinedClickable(
+                            onClick = {
+                                if (stopping) model.interrupt()
+                                else if (sendable) {
+                                    model.say(text, interrupt = false)
+                                    setText("")
+                                }
+                            },
+                            // Holding Send offers to interrupt the agent first.
+                            onLongClick = { if (sendable) menu = true },
+                        ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (stopping) Box(Modifier.size(13.dp).clip(RoundedCornerShape(2.dp)).background(p.crust))
+                    // The glyph's own drawn shape sits left of its bounding box's
+                    // centre; nudge right so it looks centred in the circle.
+                    else Icon(Icons.AutoMirrored.Filled.Send, "Send, hold to interrupt", tint = p.crust, modifier = Modifier.size(20.dp).offset(x = 1.dp))
+                }
+                DropdownMenu(menu, { menu = false }, containerColor = p.surface0) {
+                    DropdownMenuItem({ Text("Interrupt and send", fontWeight = FontWeight.SemiBold) }, onClick = {
+                        menu = false
+                        model.say(text, interrupt = true)
+                        setText("")
+                    })
+                }
             }
         }
     }

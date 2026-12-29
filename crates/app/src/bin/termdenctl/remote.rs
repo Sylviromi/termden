@@ -55,8 +55,12 @@ const ALLOWED: &[&str] = &[
     "image",
     "models",
     "model",
+    "upload",
 ];
-const MAX_FRAME: usize = 1 << 20;
+/// Matches the phone's, so an `upload` line fits.
+const MAX_FRAME: usize = 16 << 20;
+/// Largest file the phone may attach: base64 of it stays well under MAX_FRAME.
+const MAX_UPLOAD: usize = 10 << 20;
 const TOKEN_LIFETIME: u64 = 10 * 60;
 /// The relay pings a waiting host every 15 s; silence this long means the link is dead.
 const RELAY_SILENCE: Duration = Duration::from_secs(45);
@@ -486,8 +490,8 @@ fn log_action(phone: &str, line: &str, reply: &[u8]) {
         return;
     }
     let shown = match verb {
-        "send" => format!(
-            "send {} ({} chars)",
+        "send" | "upload" => format!(
+            "{verb} {} ({} chars)",
             words.next().unwrap_or("?"),
             line.len()
         ),
@@ -523,6 +527,7 @@ fn answer(line: &str) -> Vec<u8> {
         ["image", h, key] => Some(image(h, key)),
         ["models", h] => Some(models(h)),
         ["model", h, choice] => Some(switch_model(h, choice)),
+        ["upload", h, name, data] => Some(upload(h, name, data)),
         _ => None,
     };
     local
@@ -648,6 +653,40 @@ fn image(harness: &str, key: &str) -> Result<String, String> {
         .flat_map(|turn| turn.images)
         .find(|url| hash(url) == key)
         .ok_or_else(|| "image no longer in the conversation".into())
+}
+
+/// Save a file the phone attaches (name and bytes base64) in the harness's
+/// runtime dir; the reply is its path, which the phone puts in the message
+/// for the agent to read.
+fn upload(harness: &str, name: &str, data: &str) -> Result<String, String> {
+    use base64::Engine;
+    let b64 = base64::engine::general_purpose::STANDARD;
+    let (id, _, _) = harness_info(harness)?;
+    let name = b64.decode(name).map_err(|_| "bad file name")?;
+    let name = String::from_utf8_lossy(&name);
+    // The base name only, so the phone can't write outside `uploads`.
+    let name = name.rsplit(['/', '\\']).next().unwrap_or("").trim();
+    let name = if name.is_empty() || name.starts_with('.') {
+        "attachment"
+    } else {
+        name
+    };
+    if data.len() > MAX_UPLOAD / 3 * 4 + 4 {
+        return Err(format!("file over {} MiB", MAX_UPLOAD >> 20));
+    }
+    let bytes = b64.decode(data).map_err(|_| "bad file data")?;
+    let dir = termden_core::state::runtime_dir().join(format!("harness/{id}/uploads"));
+    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    // Never overwrite an earlier attachment of the same name.
+    let mut path = dir.join(name);
+    for n in 2.. {
+        if !path.exists() {
+            break;
+        }
+        path = dir.join(format!("{n}-{name}"));
+    }
+    fs::write(&path, bytes).map_err(|e| e.to_string())?;
+    Ok(path.display().to_string())
 }
 
 fn hash(text: &str) -> String {

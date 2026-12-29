@@ -43,6 +43,8 @@ tether-link = { git = "https://github.com/Sylviromi/tether", tag = "v0.1.0" }
 qrcode = { version = "0.14", default-features = false }
 # Fingerprint of the PC keys in the pairing QR (already in the tree via tether).
 sha2 = "0.10"
+# Files the phone attaches (`upload`), base64 on the line (already in the tree).
+base64 = "0.22"
 # Asks the compositor whether it draws title bars (decorations.rs).
 wayland-client = "0.31"
 

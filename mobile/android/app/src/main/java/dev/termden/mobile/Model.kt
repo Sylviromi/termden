@@ -2,6 +2,8 @@ package dev.termden.mobile
 
 import android.content.Context
 import android.graphics.BitmapFactory
+import android.net.Uri
+import android.provider.OpenableColumns
 import android.util.Base64
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
@@ -53,6 +55,10 @@ data class Models(val current: String?, val options: List<ModelOption>)
 
 /** A message just typed, shown until the polled conversation has it. */
 data class Pending(val text: String, val sent: Boolean)
+
+/** A file picked for the next message; `path` is where the PC saved it,
+ *  null while it uploads. */
+data class Attachment(val name: String, val path: String?)
 
 sealed interface Screen {
     data object Loading : Screen
@@ -152,6 +158,7 @@ class AppModel(private val app: Termden) {
     val images = mutableStateMapOf<String, ImageBitmap>()
     /** Unsent text per tile, kept across leaving and reopening it. */
     val drafts = mutableStateMapOf<Long, String>()
+    val attachments = mutableStateMapOf<Long, List<Attachment>>()
 
     // App updates: a header button next to Settings opens a popup with the
     // notes, an Update button, then a progress bar, like the PC.
@@ -172,6 +179,8 @@ class AppModel(private val app: Termden) {
 
     companion object {
         const val CHAT_TURNS = 80
+        // Base64 of it stays well under the link's 16 MiB frame.
+        const val MAX_UPLOAD = 10 shl 20
         private val LINK_LOST = Regex("^(connection lost|cannot reach the relay|PC offline|PC did not answer)")
     }
 
@@ -453,7 +462,10 @@ class AppModel(private val app: Termden) {
         val id = tile ?: return
         val h = harness(id)
         val stops = if (interrupt && h?.status == "working") (if (h.kind == "opencode") 2 else 1) else 0
-        val clean = text.replace("\r", "").trim()
+        // The agent can't see the phone's files: each is saved on the PC
+        // (`upload`) and its path goes in the message for the agent to read.
+        val files = attachments.remove(id).orEmpty()
+        val clean = (text.replace("\r", "").trim() + files.joinToString("") { "\n\n[Attached: ${it.path}]" }).trim()
         if (clean.isNotEmpty()) pending = Pending(clean, false)
         scope.launch {
             try {
@@ -479,6 +491,39 @@ class AppModel(private val app: Termden) {
                 if (!e.linkLost) error = e.message ?: ""
             }
         }
+    }
+
+    /** Upload a picked file to the PC for the open tile's next message. */
+    fun attach(uri: Uri) {
+        val id = tile ?: return
+        val resolver = app.contentResolver
+        scope.launch {
+            var a: Attachment? = null
+            try {
+                val (name, size) = io {
+                    resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use {
+                        if (it.moveToFirst()) it.getString(0) to (if (it.isNull(1)) -1L else it.getLong(1)) else null
+                    }
+                } ?: ("attachment" to -1L)
+                if (size > MAX_UPLOAD) throw Failure("$name is over ${MAX_UPLOAD shr 20} MiB", false)
+                val added = Attachment(name, null)
+                a = added
+                attachments[id] = attachments[id].orEmpty() + added
+                val bytes = io { resolver.openInputStream(uri)?.use { it.readBytes() } } ?: throw Failure("cannot read $name", false)
+                if (bytes.size > MAX_UPLOAD) throw Failure("$name is over ${MAX_UPLOAD shr 20} MiB", false)
+                val b64 = { b: ByteArray -> Base64.encodeToString(b, Base64.NO_WRAP) }
+                val path = call("upload $id ${b64(name.toByteArray())} ${io { b64(bytes) }}").trim()
+                // By identity: removed meanwhile (its X), it stays removed.
+                attachments[id]?.let { list -> attachments[id] = list.map { if (it === added) added.copy(path = path) else it } }
+            } catch (e: Exception) {
+                attachments[id]?.let { list -> attachments[id] = list.filter { it !== a } }
+                if (e !is Failure || !e.linkLost) error = e.message ?: "attach failed"
+            }
+        }
+    }
+
+    fun detach(id: Long, a: Attachment) {
+        attachments[id] = attachments[id].orEmpty().filter { it !== a }
     }
 
     /** Stop the agent: Esc only, no Enter (that could answer a dialog). */
