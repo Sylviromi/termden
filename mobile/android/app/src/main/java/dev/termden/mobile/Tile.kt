@@ -3,6 +3,15 @@ package dev.termden.mobile
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.border
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.height
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -115,25 +124,70 @@ fun TileScreen(model: AppModel, id: Long) {
     var menu by remember { mutableStateOf(false) }
     val opened = remember(id) { mutableStateMapOf<String, Boolean>() }
     var lightbox by remember { mutableStateOf<String?>(null) }
+    val prompt = model.prompt
+    // A choice that only opens a free-text reply gets its field in the
+    // question card, which then stands in for the composer.
+    val typed = prompt?.choices?.firstOrNull { it.typed }
     Column(Modifier.fillMaxSize()) {
         Bar {
             IconButton(onClick = { model.goHome() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") }
             Column(Modifier.weight(1f)) {
-                Text(h?.name ?: "#$id", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
-                val status = if (h?.exited == true) "exited" else h?.status
-                val sub = if (h == null) "closed" else listOfNotNull(status, h.title, model.contextPercent?.let { "$it% context" }).joinToString(", ")
-                Text(sub, color = p.subtext, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(h?.name ?: "#$id", fontSize = 16.5.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                val line = when {
+                    h == null -> "Closed"
+                    model.linkDown -> "Reconnecting..."
+                    h.exited -> "Exited"
+                    h.status == "needs-input" -> "Waiting for your answer"
+                    else -> listOfNotNull(h.status.replaceFirstChar { it.uppercase() }, h.title).joinToString(", ")
+                }
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Box(Modifier.size(8.dp).clip(CircleShape).background(if (h == null) p.overlay else if (model.linkDown) p.yellow else statusColor(h)))
+                    Text(line, color = p.subtext, fontSize = 12.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
             }
-            LinkPill(model)
+            model.contextPercent?.let { ContextRing(it) }
             IconButton(onClick = { menu = true }, enabled = h != null) { Icon(Icons.Default.MoreVert, "Agent menu") }
         }
         ErrorBanner(model)
         Chat(model, h, opened, Modifier.weight(1f)) { lightbox = it }
-        model.prompt?.let { Ask(model, it) }
-        Composer(model, id, h)
+        if (prompt != null) Ask(model, h, prompt, typed)
+        else if (h?.status == "working") Working()
+        if (typed == null) Composer(model, id, h, if (prompt != null) "Or type an answer" else "Message ${h?.name ?: ""}".trim())
     }
     if (menu && h != null) HarnessMenu(model, h) { menu = false }
     lightbox?.let { key -> model.images[key]?.let { Lightbox(it) { lightbox = null } } }
+}
+
+/** How full the agent's context is, as a ring with the percentage in it. */
+@Composable
+private fun ContextRing(percent: Int) {
+    val p = LocalPalette.current
+    val color = if (percent >= 85) p.red else if (percent >= 70) p.yellow else p.blue
+    Box(Modifier.size(34.dp).drawWithContent {
+        val stroke = 3.dp.toPx()
+        val inset = stroke / 2 + 1.dp.toPx()
+        val arc = androidx.compose.ui.geometry.Size(size.width - inset * 2, size.height - inset * 2)
+        val at = androidx.compose.ui.geometry.Offset(inset, inset)
+        drawArc(p.surface0, 0f, 360f, false, at, arc, style = Stroke(stroke))
+        drawArc(color, -90f, 360f * percent.coerceIn(0, 100) / 100f, false, at, arc, style = Stroke(stroke, cap = StrokeCap.Round))
+        drawContent()
+    }, contentAlignment = Alignment.Center) {
+        Text("$percent", color = p.subtext, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+    }
+}
+
+/** Above the composer while the agent works. */
+@Composable
+private fun Working() {
+    val p = LocalPalette.current
+    val pulse = rememberInfiniteTransition(label = "working")
+    Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+        for (i in 0..2) {
+            val a by pulse.animateFloat(0.25f, 1f, infiniteRepeatable(tween(600, delayMillis = i * 150), RepeatMode.Reverse), label = "dot$i")
+            Box(Modifier.size(5.dp).graphicsLayer { alpha = a }.clip(CircleShape).background(p.blue))
+        }
+        Text("Working", Modifier.padding(start = 7.dp), color = p.blue, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+    }
 }
 
 @Composable
@@ -155,7 +209,6 @@ private fun Chat(model: AppModel, h: Harness?, opened: MutableMap<String, Boolea
     // Newest first in a reversed list: the chat stays anchored to the bottom,
     // and earlier turns load above without moving what is on screen.
     LazyColumn(modifier.fillMaxWidth(), state = listState, reverseLayout = true, contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.Bottom)) {
-        if (h?.status == "working") item { Text("Working...", color = p.blue, fontSize = 13.sp) }
         model.pending?.let { pending -> item { UserBubble(pending.text, if (pending.sent) null else Dash.Sending) } }
         items(queued.withIndex().toList().asReversed(), key = { (i, t) -> "queued|$i|${t.text}" }) { (_, t) -> UserBubble(t.text, Dash.Queued) }
         // Keyed by position (in oldest-first order, stable as new turns
@@ -302,35 +355,125 @@ private fun Images(model: AppModel, turn: Turn, onImage: (String) -> Unit) {
 }
 
 /** A question or permission prompt waiting on the agent: its choices as
- *  buttons, each typing what picks it. */
+ *  numbered buttons, each typing what picks it, and for a choice that only
+ *  opens a free-text reply, a field in the card that answers with it. */
 @Composable
-private fun Ask(model: AppModel, prompt: Prompt) {
+private fun Ask(model: AppModel, h: Harness?, prompt: Prompt, typed: Choice?) {
     val p = LocalPalette.current
-    // Capped and scrollable: with the keyboard up too, the composer below
-    // must always keep its spot rather than being pushed off screen.
+    val name = h?.name ?: "The agent"
+    var text by remember(prompt) { mutableStateOf("") }
+    val picks = prompt.choices.filter { !it.typed }
+    // Capped and scrollable: with the keyboard up too, the field must keep
+    // its spot rather than being pushed off screen.
     Column(
-        Modifier.fillMaxWidth().heightIn(max = 280.dp).verticalScroll(rememberScrollState()).background(p.mantle).padding(10.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
+        Modifier.padding(start = 10.dp, end = 10.dp, bottom = if (typed != null) 10.dp else 0.dp).fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(p.base)
+            .border(1.dp, p.yellow.copy(alpha = 0.35f), RoundedCornerShape(20.dp)).padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Text("Waiting for your answer", color = p.yellow, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-        if (prompt.question.isNotBlank()) Text(
-            prompt.question,
-            Modifier.fillMaxWidth().heightIn(max = 160.dp).clip(RoundedCornerShape(8.dp)).background(p.base).verticalScroll(rememberScrollState()).padding(8.dp),
-            fontFamily = FontFamily.Monospace, fontSize = 12.sp,
-        )
-        for (choice in prompt.choices) {
-            Text(
-                choice.label,
-                Modifier.fillMaxWidth().heightIn(min = 44.dp).clip(RoundedCornerShape(12.dp)).background(p.surface0).clickable { model.pick(choice) }.padding(horizontal = 14.dp, vertical = 12.dp),
-                fontSize = 15.sp,
+        Column(Modifier.heightIn(max = 320.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Icon(Glyphs.Help, null, Modifier.size(18.dp), tint = p.yellow)
+                Text("$name asks", color = p.yellow, fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
+            }
+            if (prompt.question.isNotBlank()) Text(
+                prompt.question,
+                Modifier.fillMaxWidth().heightIn(max = 160.dp).clip(RoundedCornerShape(8.dp)).background(p.crust).verticalScroll(rememberScrollState()).padding(horizontal = 10.dp, vertical = 8.dp),
+                fontFamily = FontFamily.Monospace, fontSize = 12.sp,
             )
+            picks.forEachIndexed { i, choice ->
+                // The first choice is what Enter would pick on the PC.
+                val first = i == 0
+                Row(
+                    Modifier.fillMaxWidth().heightIn(min = 46.dp).graphicsLayer { alpha = if (text.isNotBlank()) 0.4f else 1f }.clip(RoundedCornerShape(14.dp))
+                        .background(if (first) p.yellow else p.surface0).clickable { model.pick(choice) }.padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Box(Modifier.size(22.dp).clip(CircleShape).background(if (first) p.crust.copy(alpha = 0.12f) else p.surface1), contentAlignment = Alignment.Center) {
+                        Text("${i + 1}", color = if (first) p.crust else p.text, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    }
+                    Text(choice.label, color = if (first) p.crust else p.text, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold)
+                }
+            }
+        }
+        if (typed != null) {
+            val label = typed.label.lowercase()
+            val hint = when {
+                label.contains("tell") || label.contains("differently") -> "or say no, with what to do instead"
+                label.contains("chat") -> "or reply to $name"
+                else -> "or answer in your own words"
+            }
+            Row(Modifier.padding(top = 2.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Box(Modifier.weight(1f).height(1.dp).background(p.surface1))
+                Text(hint, color = p.subtext, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                Box(Modifier.weight(1f).height(1.dp).background(p.surface1))
+            }
+            val placeholder = if (label.contains("tell") || label.contains("differently")) "Tell $name what to do" else "Type an answer"
+            Field(text, { text = it }, placeholder, Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(p.crust)
+                .border(1.5.dp, if (text.isNotBlank()) p.yellow else p.surface1, RoundedCornerShape(22.dp)).padding(4.dp)) {
+                SendButton(if (text.isNotBlank()) p.yellow else p.surface0, if (text.isNotBlank()) p.crust else p.overlay) {
+                    if (text.isNotBlank()) {
+                        model.answer(typed, text)
+                        text = ""
+                    }
+                }
+            }
         }
     }
 }
 
+/** The message box: text, with optional buttons before and after it, in
+ *  one rounded field. */
+@Composable
+private fun Field(text: String, onChange: (String) -> Unit, placeholder: String, modifier: Modifier, leading: @Composable () -> Unit = {}, trailing: @Composable () -> Unit) {
+    val p = LocalPalette.current
+    // One TextStyle for both the field and its placeholder: Text() otherwise
+    // keeps the ambient line height when only fontSize is overridden, taller
+    // than the field's own, so the empty box (placeholder shown) was taller
+    // than the field once it had real text (placeholder gone) in it.
+    val textStyle = TextStyle(color = p.text, fontSize = 15.sp)
+    Row(modifier, verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        leading()
+        BasicTextField(
+            text, onChange,
+            Modifier.weight(1f).padding(start = 8.dp, top = 10.dp, bottom = 10.dp),
+            textStyle = textStyle,
+            cursorBrush = SolidColor(p.blue),
+            maxLines = 6,
+            keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
+            decorationBox = { field ->
+                // Box, not bare siblings: without it, the empty placeholder's
+                // width could outsize the field's own, widening the box.
+                Box(Modifier.fillMaxWidth()) {
+                    if (text.isEmpty()) Text(placeholder, style = textStyle.copy(color = p.overlay), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    field()
+                }
+            },
+        )
+        trailing()
+    }
+}
+
+@Composable
+private fun SendButton(bg: Color, fg: Color, stop: Boolean = false, onLongClick: (() -> Unit)? = null, onClick: () -> Unit) = SendBox(bg, onClick, onLongClick) {
+    if (stop) Box(Modifier.size(13.dp).clip(RoundedCornerShape(2.dp)).background(fg))
+    // The glyph's own drawn shape sits left of its bounding box's centre;
+    // nudge right so it looks centred in the circle.
+    else Icon(Icons.AutoMirrored.Filled.Send, if (onLongClick != null) "Send, hold to interrupt" else "Send", tint = fg, modifier = Modifier.size(19.dp).offset(x = 1.dp))
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun Composer(model: AppModel, id: Long, h: Harness?) {
+private fun SendBox(bg: Color, onClick: () -> Unit, onLongClick: (() -> Unit)?, content: @Composable () -> Unit) {
+    // Same height as the field's single line (15sp text + 10dp*2 padding).
+    Box(
+        Modifier.size(40.dp).clip(CircleShape).background(bg).combinedClickable(onClick = onClick, onLongClick = onLongClick),
+        contentAlignment = Alignment.Center,
+    ) { content() }
+}
+
+@Composable
+private fun Composer(model: AppModel, id: Long, h: Harness?, placeholder: String) {
     val p = LocalPalette.current
     // Kept in the model, not just here, so leaving the tile and coming back
     // does not drop what was typed but not sent.
@@ -348,20 +491,18 @@ private fun Composer(model: AppModel, id: Long, h: Harness?) {
     val document = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { it?.let(model::attach) }
     // With nothing typed, the button stops a working agent instead.
     val stopping = text.isBlank() && files.isEmpty() && h?.status == "working"
-    // One TextStyle for both the field and its placeholder: Text() otherwise
-    // keeps the ambient line height when only fontSize is overridden, taller
-    // than the field's own, so the empty box (placeholder shown) was taller
-    // than the field once it had real text (placeholder gone) in it.
-    val textStyle = TextStyle(color = p.text, fontSize = 15.sp)
-    Column(Modifier.fillMaxWidth().background(p.mantle).padding(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        for (a in files) Row(Modifier.clip(RoundedCornerShape(12.dp)).background(p.base).padding(start = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(a.name, Modifier.weight(1f, fill = false), fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            if (a.path == null) Text("uploading", Modifier.padding(start = 8.dp), color = p.subtext, fontSize = 12.sp)
-            IconButton(onClick = { model.detach(id, a) }, Modifier.size(36.dp)) { Icon(Icons.Default.Close, "Remove ${a.name}", Modifier.size(18.dp)) }
+    Column(Modifier.fillMaxWidth().padding(start = 10.dp, end = 10.dp, top = 6.dp, bottom = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (files.isNotEmpty()) Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            for (a in files) Row(Modifier.clip(RoundedCornerShape(12.dp)).background(p.base).padding(start = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                Icon(Glyphs.Attach, null, Modifier.size(16.dp), tint = p.subtext)
+                Text(a.name, Modifier.padding(start = 6.dp).widthIn(max = 180.dp), fontSize = 12.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (a.path == null) Text("uploading", Modifier.padding(start = 6.dp), color = p.subtext, fontSize = 11.5.sp)
+                IconButton(onClick = { model.detach(id, a) }, Modifier.size(34.dp)) { Icon(Icons.Default.Close, "Remove ${a.name}", Modifier.size(16.dp), tint = p.overlay) }
+            }
         }
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Field(text, ::setText, placeholder, Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(p.base).padding(4.dp), leading = {
             Box {
-                IconButton(onClick = { attachMenu = true }, Modifier.size(38.dp)) { Icon(Icons.Default.Add, "Attach") }
+                IconButton(onClick = { attachMenu = true }, Modifier.size(40.dp)) { Icon(Glyphs.Attach, "Attach", tint = p.subtext) }
                 DropdownMenu(attachMenu, { attachMenu = false }, containerColor = p.surface0) {
                     DropdownMenuItem({ Text("Photo") }, onClick = {
                         attachMenu = false
@@ -373,43 +514,20 @@ private fun Composer(model: AppModel, id: Long, h: Harness?) {
                     })
                 }
             }
-            BasicTextField(
-                text, ::setText,
-                Modifier.weight(1f).clip(RoundedCornerShape(12.dp)).background(p.base).padding(horizontal = 12.dp, vertical = 10.dp),
-                textStyle = textStyle,
-                cursorBrush = SolidColor(p.blue),
-                maxLines = 6,
-                keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
-                decorationBox = { field ->
-                    // Box, not bare siblings: without it, the empty placeholder's
-                    // width could outsize the field's own, widening the box.
-                    Box(Modifier.fillMaxWidth()) {
-                        if (text.isEmpty()) Text("Message", style = textStyle.copy(color = p.overlay))
-                        field()
-                    }
-                },
-            )
+        }) {
             Box {
-                Box(
-                    // Same height as the text field's single-line box (15sp text + 10dp*2 padding).
-                    Modifier.size(38.dp).clip(CircleShape).background(if (stopping) p.red else p.blue)
-                        .combinedClickable(
-                            onClick = {
-                                if (stopping) model.interrupt()
-                                else if (sendable) {
-                                    model.say(text, interrupt = false)
-                                    setText("")
-                                }
-                            },
-                            // Holding Send offers to interrupt the agent first.
-                            onLongClick = { if (sendable) menu = true },
-                        ),
-                    contentAlignment = Alignment.Center,
+                SendButton(
+                    if (stopping) p.red else if (sendable) p.blue else p.surface0,
+                    if (stopping || sendable) p.crust else p.overlay,
+                    stop = stopping,
+                    // Holding Send offers to interrupt the agent first.
+                    onLongClick = { if (sendable) menu = true },
                 ) {
-                    if (stopping) Box(Modifier.size(13.dp).clip(RoundedCornerShape(2.dp)).background(p.crust))
-                    // The glyph's own drawn shape sits left of its bounding box's
-                    // centre; nudge right so it looks centred in the circle.
-                    else Icon(Icons.AutoMirrored.Filled.Send, "Send, hold to interrupt", tint = p.crust, modifier = Modifier.size(20.dp).offset(x = 1.dp))
+                    if (stopping) model.interrupt()
+                    else if (sendable) {
+                        model.say(text, interrupt = false)
+                        setText("")
+                    }
                 }
                 DropdownMenu(menu, { menu = false }, containerColor = p.surface0) {
                     DropdownMenuItem({ Text("Interrupt and send", fontWeight = FontWeight.SemiBold) }, onClick = {

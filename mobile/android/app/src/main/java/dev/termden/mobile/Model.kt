@@ -48,10 +48,12 @@ data class Turn(
     val queued: Boolean,
 )
 
-data class Choice(val label: String, val lines: List<String>)
+/** `typed`: picking it only opens a free-text reply, typed after `lines`. */
+data class Choice(val label: String, val lines: List<String>, val typed: Boolean = false)
 data class Prompt(val question: String, val choices: List<Choice>)
 data class ModelOption(val id: String, val label: String, val detail: String?)
 data class Models(val current: String?, val options: List<ModelOption>)
+data class Limit(val label: String, val percent: Int)
 
 /** A message just typed, shown until the polled conversation has it. */
 data class Pending(val text: String, val sent: Boolean)
@@ -64,6 +66,8 @@ sealed interface Screen {
     data object Loading : Screen
     data object Pair : Screen
     data object Home : Screen
+    data object Settings : Screen
+    data object Themes : Screen
     data class Tile(val id: Long) : Screen
 }
 
@@ -118,7 +122,7 @@ private fun parsePrompt(text: String): Prompt? {
     return Prompt(json.optString("question"), (0 until choices.length()).map {
         val c = choices.getJSONObject(it)
         val lines = c.getJSONArray("lines")
-        Choice(c.optString("label"), (0 until lines.length()).map { n -> lines.getString(n) })
+        Choice(c.optString("label"), (0 until lines.length()).map { n -> lines.getString(n) }, c.optBoolean("typed"))
     })
 }
 
@@ -145,6 +149,11 @@ class AppModel(private val app: Termden) {
     /** The push loops' error: cleared once they get through again. */
     var loopError by mutableStateOf("")
     var muted by mutableStateOf(setOf<Long>())
+    /** The home screen's workspace chip: null for All, AWAY for put away. */
+    var homeFilter by mutableStateOf<Long?>(null)
+    /** Use the PC's theme (`pc-theme`) instead of the one picked here. */
+    var followPc by mutableStateOf(prefs.getBoolean("follow-pc", false))
+        private set
 
     // The open tile.
     var turns by mutableStateOf(listOf<Turn>())
@@ -179,6 +188,7 @@ class AppModel(private val app: Termden) {
 
     companion object {
         const val CHAT_TURNS = 80
+        const val AWAY = -1L
         // Base64 of it stays well under the link's 16 MiB frame.
         const val MAX_UPLOAD = 10 shl 20
         private val LINK_LOST = Regex("^(connection lost|cannot reach the relay|PC offline|PC did not answer)")
@@ -193,6 +203,7 @@ class AppModel(private val app: Termden) {
                 if (screen == Screen.Loading) screen = Screen.Home
                 muted = phone.muted().map { it.toLong() }.toSet()
                 startLoops()
+                syncPcTheme()
             }
         }
     }
@@ -232,7 +243,10 @@ class AppModel(private val app: Termden) {
         visible = on
         phone.setVisible(on)
         // Nothing is fetched while hidden (the Rust watch posts alerts then).
-        if (on) startLoops() else stopLoops()
+        if (on) {
+            startLoops()
+            syncPcTheme()
+        } else stopLoops()
     }
 
     private fun startLoops() {
@@ -340,6 +354,12 @@ class AppModel(private val app: Termden) {
 
     fun pick(choice: Choice) = act(*choice.lines.toTypedArray()) { refreshPrompt(400) }
 
+    /** A typed choice: pick it, then type the reply into what it opened. */
+    fun answer(choice: Choice, text: String) = act(*choice.lines.toTypedArray()) {
+        delay(400)
+        say(text, interrupt = false)
+    }
+
     fun openTile(id: Long) {
         chatEtag = "-"
         turns = emptyList()
@@ -359,6 +379,15 @@ class AppModel(private val app: Termden) {
         statsJob?.cancel()
         error = ""
         screen = Screen.Home
+    }
+
+    fun openSettings() {
+        error = ""
+        screen = Screen.Settings
+    }
+
+    fun openThemes() {
+        screen = Screen.Themes
     }
 
     fun loadEarlier() {
@@ -433,14 +462,14 @@ class AppModel(private val app: Termden) {
     // Claude asks to confirm a switch mid-conversation, without a bell.
     fun switchModel(id: Long, model: String) = act("model $id $model") { refreshPrompt(800) }
 
-    suspend fun planLimits(): List<String> = try {
+    suspend fun planLimits(): List<Limit> = try {
         val plans = JSONObject(call("stats")).optJSONArray("plans") ?: JSONArray()
         (0 until plans.length()).flatMap { i ->
             val plan = plans.getJSONObject(i)
             val limits = plan.optJSONArray("limits") ?: JSONArray()
             (0 until limits.length()).map {
                 val l = limits.getJSONObject(it)
-                "${plan.optString("name")} ${l.optString("label")}: ${Math.round(l.optDouble("used_percent"))}% used"
+                Limit("${plan.optString("name")}, ${l.optString("label")}", Math.round(l.optDouble("used_percent")).toInt())
             }
         }
     } catch (e: Exception) {
@@ -449,7 +478,27 @@ class AppModel(private val app: Termden) {
 
     fun setTheme(p: Palette) {
         palette = p
-        prefs.edit().putString("theme", p.id).apply()
+        followPc = false
+        prefs.edit().putString("theme", p.id).putBoolean("follow-pc", false).apply()
+    }
+
+    fun followPcTheme(on: Boolean) {
+        followPc = on
+        prefs.edit().putBoolean("follow-pc", on).apply()
+        if (on) syncPcTheme() else palette = palette(prefs.getString("theme", null))
+    }
+
+    /** Take the PC's theme while following it. A PC too old for `pc-theme`
+     *  (or offline) leaves the current one. */
+    private fun syncPcTheme() {
+        if (!followPc) return
+        scope.launch {
+            try {
+                val id = call("pc-theme").trim()
+                if (followPc && PALETTES.any { it.id == id }) palette = palette(id)
+            } catch (e: Failure) {
+            }
+        }
     }
 
     // Typing

@@ -63,6 +63,14 @@ fun App(model: AppModel) {
                 Screen.Loading -> LoadingScreen()
                 Screen.Pair -> PairScreen(model)
                 Screen.Home -> HomeScreen(model)
+                Screen.Settings -> {
+                    BackHandler { model.goHome() }
+                    SettingsScreen(model)
+                }
+                Screen.Themes -> {
+                    BackHandler { model.openSettings() }
+                    ThemesScreen(model)
+                }
                 is Screen.Tile -> {
                     BackHandler { model.goHome() }
                     TileScreen(model, screen.id)
@@ -84,24 +92,10 @@ fun LoadingScreen(modifier: Modifier = Modifier.fillMaxSize()) {
 /** A header bar: the screen's title on the left, its buttons on the right. */
 @Composable
 fun Bar(content: @Composable () -> Unit) {
-    val p = LocalPalette.current
     Row(
-        Modifier.fillMaxWidth().background(p.mantle).height(56.dp).padding(horizontal = 4.dp),
+        Modifier.fillMaxWidth().height(60.dp).padding(horizontal = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) { content() }
-}
-
-/** Nothing while the link is up, a pill while it redials. */
-@Composable
-fun LinkPill(model: AppModel) {
-    val p = LocalPalette.current
-    if (model.linkDown) {
-        Text(
-            "Reconnecting",
-            Modifier.padding(horizontal = 6.dp).clip(CircleShape).background(p.yellow).padding(horizontal = 10.dp, vertical = 2.dp),
-            color = p.crust, fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
-        )
-    }
 }
 
 @Composable
@@ -191,20 +185,3 @@ fun statusColor(h: Harness): Color {
         else -> p.overlay
     }
 }
-
-@Composable
-fun Dot(color: Color) {
-    Box(Modifier.size(10.dp).clip(CircleShape).background(color))
-}
-
-@Composable
-fun Chip(text: String, fg: Color, bg: Color) {
-    Text(
-        text,
-        Modifier.clip(RoundedCornerShape(50)).background(bg).padding(horizontal = 8.dp, vertical = 1.dp),
-        color = fg, fontSize = 11.sp, fontWeight = FontWeight.SemiBold,
-    )
-}
-
-@Composable
-fun Gap(w: Int = 0, h: Int = 0) = Spacer(Modifier.width(w.dp).height(h.dp))
