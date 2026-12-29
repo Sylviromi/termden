@@ -57,6 +57,9 @@ const ALLOWED: &[&str] = &[
     "model",
     "upload",
     "pc-theme",
+    "results",
+    "result-file",
+    "share",
 ];
 /// Matches the phone's, so an `upload` line fits.
 const MAX_FRAME: usize = 16 << 20;
@@ -531,6 +534,10 @@ fn answer(line: &str) -> Vec<u8> {
         ["upload", h, name, data] => Some(upload(h, name, data)),
         // Read-only: the phone may follow the PC's theme, never set it.
         ["pc-theme"] => Some(Ok(termden_core::Config::load().theme.0)),
+        ["results"] => Some(results()),
+        ["result-file", id, i] => Some(result_file(id, i)),
+        // `wait` gives the phone its longer reply timeout, for the copy.
+        ["share", id, hours, "wait"] => Some(share(id, hours)),
         _ => None,
     };
     local
@@ -690,6 +697,248 @@ fn upload(harness: &str, name: &str, data: &str) -> Result<String, String> {
     }
     fs::write(&path, bytes).map_err(|e| e.to_string())?;
     Ok(path.display().to_string())
+}
+
+/// Result sets agents showed the user, newest first, from the engine's
+/// state: `[{id, from, title, description, time, items: [{caption,
+/// description, name, kind}]}]`.
+fn results() -> Result<String, String> {
+    let sets: Vec<serde_json::Value> = showcases()?
+        .iter()
+        .rev()
+        .map(|s| {
+            let items: Vec<_> = s
+                .items
+                .iter()
+                .map(|item| {
+                    serde_json::json!({
+                        "caption": item.caption,
+                        "description": item.description,
+                        "name": file_name(&item.path),
+                        "kind": media_kind(&item.path),
+                    })
+                })
+                .collect();
+            serde_json::json!({
+                "id": s.id,
+                "from": s.from_name,
+                "title": s.title,
+                "description": s.description,
+                "time": s.time,
+                "items": items,
+            })
+        })
+        .collect();
+    serde_json::to_string(&sets).map_err(|e| e.to_string())
+}
+
+fn showcases() -> Result<Vec<termden_core::Showcase>, String> {
+    let state: termden_core::AppState =
+        serde_json::from_str(&crate::request("snapshot")?).map_err(|e| e.to_string())?;
+    Ok(state.showcases)
+}
+
+fn showcase(id: &str) -> Result<termden_core::Showcase, String> {
+    let id: u64 = id.parse().map_err(|_| "bad result id")?;
+    showcases()?
+        .into_iter()
+        .find(|s| s.id == id)
+        .ok_or_else(|| "that result set is gone".into())
+}
+
+fn file_name(path: &std::path::Path) -> String {
+    path.file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
+/// What the phone and the share page can show a file as.
+fn media_kind(path: &std::path::Path) -> &'static str {
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_lowercase();
+    match ext.as_str() {
+        "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" => "image",
+        "mp4" | "m4v" | "webm" | "mov" => "video",
+        "mp3" | "ogg" | "oga" | "wav" | "m4a" | "flac" => "audio",
+        _ => "file",
+    }
+}
+
+/// One file of a result set, base64, for the phone to show.
+fn result_file(id: &str, index: &str) -> Result<String, String> {
+    use base64::Engine;
+    let set = showcase(id)?;
+    let item = index
+        .parse::<usize>()
+        .ok()
+        .and_then(|i| set.items.get(i))
+        .ok_or("no such file in the set")?;
+    let size = fs::metadata(&item.path).map_err(|e| e.to_string())?.len() as usize;
+    if size > MAX_UPLOAD {
+        return Err(format!(
+            "file over {} MiB: share it instead",
+            MAX_UPLOAD >> 20
+        ));
+    }
+    let bytes = fs::read(&item.path).map_err(|e| e.to_string())?;
+    Ok(base64::engine::general_purpose::STANDARD.encode(bytes))
+}
+
+// shortcut: shares go to the `rivy-heart` ssh alias of this PC's user; make
+// it a `remote` setting if termden ever runs where that alias is missing.
+const SHARE_SSH: &str = "rivy-heart";
+const SHARE_DIR: &str = "/var/lib/share";
+const SHARE_URL: &str = "https://share.rivynaut.com";
+/// Largest set a link may carry: the copy must finish within the phone's
+/// 40 s reply timeout.
+const MAX_SHARE: u64 = 100 << 20;
+
+/// Copy a result set to the share server as a static page under a random
+/// path, gone after `hours` (the server's sweep reads `expires`). The reply
+/// is its link.
+fn share(id: &str, hours: &str) -> Result<String, String> {
+    let hours: u64 = match hours.parse() {
+        Ok(h @ (1 | 24 | 168)) => h,
+        _ => return Err("a link lasts 1, 24 or 168 hours".into()),
+    };
+    let set = showcase(id)?;
+    let total: u64 = set
+        .items
+        .iter()
+        .map(|item| fs::metadata(&item.path).map(|m| m.len()).unwrap_or(0))
+        .sum();
+    if total > MAX_SHARE {
+        return Err(format!("set over {} MiB", MAX_SHARE >> 20));
+    }
+    let token = hex(&random::<16>());
+    let dir = std::env::temp_dir().join(format!("termden-share-{token}"));
+    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let built = (|| {
+        // Files deleted since the agent showed them are left out.
+        let mut shared = Vec::new();
+        for (i, item) in set
+            .items
+            .iter()
+            .enumerate()
+            .filter(|(_, item)| item.path.is_file())
+        {
+            let ext = item
+                .path
+                .extension()
+                .and_then(|e| e.to_str())
+                .unwrap_or("bin");
+            let name = format!("{i}.{}", ext.to_lowercase());
+            fs::copy(&item.path, dir.join(&name))
+                .map_err(|e| format!("{}: {e}", item.path.display()))?;
+            shared.push((item, name));
+        }
+        if shared.is_empty() {
+            return Err("none of its files are on the PC anymore".to_string());
+        }
+        let expires = now() + hours * 3600;
+        fs::write(dir.join("expires"), expires.to_string()).map_err(|e| e.to_string())?;
+        fs::write(dir.join("index.html"), share_page(&set, &shared, hours))
+            .map_err(|e| e.to_string())?;
+        let dest = format!("{SHARE_SSH}:{SHARE_DIR}/{token}");
+        let ok = Command::new("scp")
+            .args(["-q", "-r", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10"])
+            .arg(&dir)
+            .arg(&dest)
+            .status()
+            .map_err(|e| e.to_string())?
+            .success()
+            && Command::new("ssh")
+                .args([
+                    "-o",
+                    "BatchMode=yes",
+                    SHARE_SSH,
+                    "chmod",
+                    "-R",
+                    "a+rX",
+                    &format!("{SHARE_DIR}/{token}"),
+                ])
+                .status()
+                .map_err(|e| e.to_string())?
+                .success();
+        if ok {
+            Ok(())
+        } else {
+            Err("could not copy the set to the share server".to_string())
+        }
+    })();
+    let _ = fs::remove_dir_all(&dir);
+    built.map(|()| format!("{SHARE_URL}/{token}/"))
+}
+
+/// The shared set as one static page: images and videos inline, other
+/// files as downloads.
+fn share_page(
+    set: &termden_core::Showcase,
+    items: &[(&termden_core::ShowItem, String)],
+    hours: u64,
+) -> String {
+    let esc = |t: &str| {
+        t.replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;")
+            .replace('"', "&quot;")
+    };
+    let mut body = String::new();
+    for (item, name) in items {
+        let media = match media_kind(&item.path) {
+            "image" => format!(
+                "<a href=\"{name}\"><img src=\"{name}\" alt=\"{}\"></a>",
+                esc(&item.caption)
+            ),
+            "video" => {
+                format!("<video src=\"{name}\" controls playsinline preload=\"metadata\"></video>")
+            }
+            "audio" => format!("<audio src=\"{name}\" controls></audio>"),
+            _ => format!(
+                "<a class=\"file\" href=\"{name}\" download=\"{}\">{}</a>",
+                esc(&file_name(&item.path)),
+                esc(&file_name(&item.path))
+            ),
+        };
+        let caption = if item.caption.is_empty() {
+            file_name(&item.path)
+        } else {
+            item.caption.clone()
+        };
+        body.push_str(&format!(
+            "<figure>{media}<figcaption><b>{}</b>{}</figcaption></figure>\n",
+            esc(&caption),
+            if item.description.is_empty() {
+                String::new()
+            } else {
+                format!("<span>{}</span>", esc(&item.description))
+            },
+        ));
+    }
+    let lasts = match hours {
+        1 => "1 hour",
+        24 => "1 day",
+        _ => "1 week",
+    };
+    format!(
+        "<!doctype html><html><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\
+<meta name=\"robots\" content=\"noindex\"><title>{title}</title><style>\
+body{{margin:0;background:#11111b;color:#cdd6f4;font:15px/1.5 system-ui,sans-serif}}main{{max-width:880px;margin:0 auto;padding:24px 16px 48px}}\
+h1{{font-size:22px;margin:0 0 4px}}.meta{{color:#a6adc8;font-size:13px;margin-bottom:16px}}p{{color:#bac2de}}\
+figure{{margin:0 0 20px;background:#1e1e2e;border-radius:16px;overflow:hidden}}img,video{{display:block;width:100%;height:auto;background:#181825}}audio{{width:100%;padding:12px;box-sizing:border-box}}\
+figcaption{{padding:10px 14px 12px}}figcaption span{{display:block;color:#a6adc8;font-size:13px}}.file{{display:block;padding:16px 14px;color:#89b4fa}}\
+</style></head><body><main><h1>{title}</h1><div class=\"meta\">Shared by {from} from termden, link lasts {lasts}</div>{desc}{body}</main></body></html>\n",
+        title = esc(&set.title),
+        from = esc(&set.from_name),
+        desc = if set.description.is_empty() {
+            String::new()
+        } else {
+            format!("<p>{}</p>", esc(&set.description))
+        },
+    )
 }
 
 fn hash(text: &str) -> String {
@@ -1085,6 +1334,39 @@ mod tests {
         let qr = qrcode::QrCode::with_error_correction_level(text.as_bytes(), qrcode::EcLevel::L)
             .unwrap();
         assert!(qr.width() <= 37, "QR is {} modules wide", qr.width());
+    }
+
+    #[test]
+    fn share_page_escapes_and_picks_tags() {
+        let set = termden_core::Showcase {
+            id: 1,
+            from: termden_core::HarnessId::new(1),
+            from_name: "Juno".into(),
+            title: "<b>A & B</b>".into(),
+            description: String::new(),
+            time: "15:00".into(),
+            items: vec![
+                termden_core::ShowItem {
+                    path: "/x/a.PNG".into(),
+                    caption: "\"cap\"".into(),
+                    description: String::new(),
+                },
+                termden_core::ShowItem {
+                    path: "/x/notes.txt".into(),
+                    caption: String::new(),
+                    description: String::new(),
+                },
+            ],
+        };
+        let items = [
+            (&set.items[0], "0.png".to_string()),
+            (&set.items[1], "1.txt".to_string()),
+        ];
+        let page = share_page(&set, &items, 24);
+        assert!(page.contains("&lt;b&gt;A &amp; B&lt;/b&gt;") && !page.contains("<b>A"));
+        assert!(page.contains("<img src=\"0.png\" alt=\"&quot;cap&quot;\">"));
+        assert!(page.contains("download=\"notes.txt\"") && page.contains("lasts 1 day"));
+        assert!(share("1", "5").unwrap_err().contains("1, 24 or 168"));
     }
 
     #[test]
