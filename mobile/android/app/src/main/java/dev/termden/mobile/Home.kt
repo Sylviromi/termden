@@ -109,6 +109,8 @@ fun HomeScreen(model: AppModel) {
             HomeHeader(model, shown)
             ErrorBanner(model)
             if (!model.stateLoaded) {
+                // Offered even while the PC is out of reach.
+                if (model.updateBuild != null) Box(Modifier.padding(horizontal = 14.dp)) { UpdateCard(model) }
                 LoadingScreen()
                 return@Column
             }

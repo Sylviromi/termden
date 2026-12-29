@@ -282,6 +282,9 @@ class AppModel(private val app: Termden) {
                     checkUpdate()
                 } catch (e: Failure) {
                     if (!e.linkLost) loopError = e.message ?: ""
+                    // Updates come from the update server, not the PC: a fix
+                    // for a broken link must still reach the phone.
+                    checkUpdate()
                     delay(3000)
                 }
             }
@@ -621,8 +624,8 @@ class AppModel(private val app: Termden) {
                 updateBuild = offer?.build?.toLong()
                 updateNotes = offer?.notes ?: ""
             } catch (e: PhoneException) {
-                // Offline: try again on a later look.
-                updateChecked = 0
+                // Offline: try again in 15 s rather than on every redial.
+                updateChecked = System.currentTimeMillis() - 45_000
             }
         }
     }
