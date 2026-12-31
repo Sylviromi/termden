@@ -191,6 +191,12 @@ class AppModel(private val app: Termden) {
     private var chatEtag = "-"
     private var updateChecked = 0L
 
+    /** A left tile's chat, kept so reopening it is instant and only polls for
+     *  what changed since, rather than forgetting it and fetching from
+     *  scratch every time. */
+    private data class ChatCache(val turns: List<Turn>, val etag: String, val limit: Int, val contextPercent: Int?)
+    private val chatCache = HashMap<Long, ChatCache>()
+
     companion object {
         const val CHAT_TURNS = 80
         const val AWAY = -1L
@@ -331,8 +337,9 @@ class AppModel(private val app: Termden) {
         }
     }
 
-    // Context used: the figure the PC's own stats pane shows; null while the
-    // PC window is closed or the agent is untracked.
+    // Context used: the figure the PC's own stats pane shows (now computed
+    // for opencode too, from the model's real context window); null while
+    // the PC window is closed or the agent is untracked.
     private fun agentContext(stats: JSONObject, id: Long): Int? {
         val wss = stats.optJSONArray("workspaces") ?: return null
         for (i in 0 until wss.length()) {
@@ -369,20 +376,37 @@ class AppModel(private val app: Termden) {
     }
 
     fun openTile(id: Long) {
-        chatEtag = "-"
-        turns = emptyList()
-        chatLoaded = false
-        chatLimit = CHAT_TURNS
+        stashChat()
+        val cached = chatCache[id]
+        if (cached != null) {
+            chatEtag = cached.etag
+            turns = cached.turns
+            chatLoaded = true
+            chatLimit = cached.limit
+            contextPercent = cached.contextPercent
+        } else {
+            chatEtag = "-"
+            turns = emptyList()
+            chatLoaded = false
+            chatLimit = CHAT_TURNS
+            contextPercent = null
+        }
         prompt = null
         pending = null
-        contextPercent = null
         error = ""
         screen = Screen.Tile(id)
         if (visible) chatLoop(id)
         refreshPrompt()
     }
 
+    /** Remembers the open tile's chat under its own id, for `openTile`. */
+    private fun stashChat() {
+        val id = tile ?: return
+        chatCache[id] = ChatCache(turns, chatEtag, chatLimit, contextPercent)
+    }
+
     fun goHome() {
+        stashChat()
         chatJob?.cancel()
         statsJob?.cancel()
         error = ""
@@ -450,6 +474,20 @@ class AppModel(private val app: Termden) {
         }
     }
 
+    /** One file of a set, downloaded to the cache for another app to open;
+     *  null (with the error shown) if the PC refused it. */
+    suspend fun resultFile(context: Context, id: Long, index: Int, name: String): java.io.File? = try {
+        val file = java.io.File(context.cacheDir, "results/$id-$index/${java.io.File(name).name}")
+        if (!file.exists()) {
+            val bytes = Base64.decode(call("result-file $id $index"), Base64.DEFAULT)
+            io { file.parentFile!!.mkdirs(); file.writeBytes(bytes) }
+        }
+        file
+    } catch (e: Failure) {
+        if (!e.linkLost) error = e.message ?: ""
+        null
+    }
+
     /** A link to the set on the share server that dies after `hours`. */
     // `wait`: the copy to the server may take longer than a plain reply.
     suspend fun share(id: Long, hours: Int): String = call("share $id $hours wait").trim()
@@ -500,11 +538,24 @@ class AppModel(private val app: Termden) {
 
     fun activate(ws: Long) = act("activate $ws")
     fun putAway(ws: Long) = act("unload $ws")
-    fun restart(id: Long) = act("restart $id")
+
+    // Closes the workspace for good: every agent in it ends, like `close`.
+    fun closeWorkspace(ws: Long) {
+        workspaces.firstOrNull { it.id == ws }?.agents?.forEach { chatCache.remove(it.id) }
+        if (workspaceOf(ws)?.agents?.any { it.id == tile } == true) goHome()
+        act("remove-workspace $ws")
+    }
+
+    // A restart starts a new session; the old chat no longer applies.
+    fun restart(id: Long) {
+        chatCache.remove(id)
+        act("restart $id")
+    }
 
     // Closing ends the agent for good (its tmux session is killed).
     fun close(id: Long) {
         if (tile == id) goHome()
+        chatCache.remove(id)
         act("close $id")
     }
 

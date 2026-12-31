@@ -445,6 +445,7 @@ private fun KindMark(kind: String, size: Int) {
 @Composable
 private fun PutAway(model: AppModel, away: List<Workspace>) {
     val p = LocalPalette.current
+    var closing by remember { mutableStateOf<Workspace?>(null) }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 4.dp, bottom = 24.dp)) {
         item { Text("Put away workspaces keep their agents. Tap one to load it again.", Modifier.padding(start = 4.dp, bottom = 10.dp), color = p.subtext, fontSize = 13.sp) }
         item {
@@ -462,10 +463,21 @@ private fun PutAway(model: AppModel, away: List<Workspace>) {
                             Text(if (ws.agents.isEmpty()) "No agents" else "${ws.agents.size} agents", color = p.subtext, fontSize = 13.sp)
                         }
                         Text("Load", color = p.blue, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
+                        IconButton(onClick = { closing = ws }) { Icon(Icons.Default.Close, "Close ${ws.name} for good", tint = p.subtext) }
                     }
                 }
             }
         }
+    }
+    closing?.let { ws ->
+        AlertDialog(
+            onDismissRequest = { closing = null },
+            title = { Text("Close ${ws.name}?") },
+            text = { Text("Every agent in it ends for good. This cannot be undone.") },
+            confirmButton = { TextButton(onClick = { model.closeWorkspace(ws.id); closing = null }) { Text("Close", color = p.red) } },
+            dismissButton = { TextButton(onClick = { closing = null }) { Text("Cancel") } },
+            containerColor = p.mantle,
+        )
     }
 }
 
@@ -649,11 +661,16 @@ fun ModelMenu(model: AppModel, h: Harness, onDismiss: () -> Unit) {
             error.isNotEmpty() -> Text(error, color = p.red)
             m == null -> Text("Loading...", color = p.subtext)
             m.options.isEmpty() -> Text("No other models known.", color = p.subtext)
-            else -> for (o in m.options) {
-                val current = m.current == o.label || m.current?.startsWith("${o.label} ") == true
-                SheetItem(o.detail?.let { "${o.label} ($it)" } ?: o.label, selected = current) {
-                    onDismiss()
-                    model.switchModel(h.id, o.id)
+            // The real catalogue runs to the hundreds (opencode's own
+            // providers), unlike the handful Claude or a recent-models
+            // fallback offers: let it scroll instead of overflowing the sheet.
+            else -> Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) {
+                for (o in m.options) {
+                    val current = m.current == o.label || m.current?.startsWith("${o.label} ") == true
+                    SheetItem(o.detail?.let { "${o.label} ($it)" } ?: o.label, selected = current) {
+                        onDismiss()
+                        model.switchModel(h.id, o.id)
+                    }
                 }
             }
         }

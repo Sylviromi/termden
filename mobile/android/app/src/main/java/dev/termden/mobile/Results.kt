@@ -4,6 +4,9 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.webkit.MimeTypeMap
+import androidx.core.content.FileProvider
+import java.io.File
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -29,6 +32,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -97,6 +101,8 @@ fun ResultScreen(model: AppModel, id: Long) {
     val set = model.results?.firstOrNull { it.id == id }
     var lightbox by remember { mutableStateOf<String?>(null) }
     var sharing by remember { mutableStateOf(false) }
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     Column(Modifier.fillMaxSize()) {
         PageBar(set?.title?.ifEmpty { "Results" } ?: "Results", { model.openResults() }) {
             if (set != null) IconButton(onClick = { sharing = true }) { Icon(Icons.Default.Share, "Share a link", tint = p.subtext) }
@@ -128,7 +134,12 @@ fun ResultScreen(model: AppModel, id: Long) {
                     Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
                         Text(item.caption.ifEmpty { item.name }, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                         if (item.description.isNotBlank()) Text(item.description, color = p.subtext, fontSize = 13.sp)
-                        if (item.kind != "image") Text("${item.name}: open it through a share link", color = p.overlay, fontSize = 12.sp, fontFamily = FontFamily.Monospace)
+                        if (item.kind != "image") Text(item.name, color = p.overlay, fontSize = 12.sp, fontFamily = FontFamily.Monospace)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            for (send in listOf(false, true)) TextButton(onClick = {
+                                scope.launch { model.resultFile(context, set.id, i, item.name)?.let { handOff(context, it, send) } }
+                            }) { Text(if (send) "Share" else "Open") }
+                        }
                     }
                 }
             }
@@ -136,6 +147,21 @@ fun ResultScreen(model: AppModel, id: Long) {
     }
     if (sharing && set != null) ShareSheet(model, set) { sharing = false }
     lightbox?.let { key -> model.resultImages[key]?.let { Lightbox(it) { lightbox = null } } }
+}
+
+/** Opens `file` in the app Android picks for its type, or (`send`) hands it
+ *  to the share sheet. */
+private fun handOff(context: Context, file: File, send: Boolean) {
+    val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+    val type = MimeTypeMap.getSingleton().getMimeTypeFromExtension(file.extension.lowercase()) ?: "application/octet-stream"
+    val intent = if (send) Intent(Intent.ACTION_SEND).setType(type).putExtra(Intent.EXTRA_STREAM, uri)
+    else Intent(Intent.ACTION_VIEW).setDataAndType(uri, type)
+    intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    try {
+        context.startActivity(Intent.createChooser(intent, file.name))
+    } catch (_: android.content.ActivityNotFoundException) {
+        android.widget.Toast.makeText(context, "No app here opens ${file.name}", android.widget.Toast.LENGTH_SHORT).show()
+    }
 }
 
 /** How long the link lives, then the link itself, handed to Android's
