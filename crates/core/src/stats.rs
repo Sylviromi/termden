@@ -147,19 +147,55 @@ pub fn opencode_go_limits() -> Result<Vec<Limit>, String> {
     }
 }
 
-/// API keys opencode saved for OpenCode, the Go provider's first.
+/// API keys opencode saved for OpenCode, the Go provider's first, the active
+/// and newest before older ones.
 fn go_keys() -> Vec<String> {
-    let Some(auth) = opencode_auth() else {
+    let mut entries = opencode_credentials();
+    if let Some(auth) = opencode_auth() {
+        entries.extend(
+            ["opencode-go", "opencode"]
+                .iter()
+                .filter_map(|name| Some((name.to_string(), auth.get(*name)?.clone()))),
+        );
+    }
+    let mut keys: Vec<String> = Vec::new();
+    for (_, entry) in entries {
+        // `key` in opencode 2's database, `api` in the older auth.json.
+        if (entry["type"] == "key" || entry["type"] == "api")
+            && let Some(key) = entry["key"].as_str()
+            && !keys.iter().any(|k| k == key)
+        {
+            keys.push(key.to_string());
+        }
+    }
+    keys
+}
+
+/// OpenCode logins opencode 2 keeps in its database (`credential`), as
+/// (provider, value) in the order go_keys tries them.
+fn opencode_credentials() -> Vec<(String, Value)> {
+    use rusqlite::{Connection, OpenFlags};
+
+    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let Some(conn) = opencode_db().and_then(|db| Connection::open_with_flags(db, flags).ok())
+    else {
         return Vec::new();
     };
-    let mut keys: Vec<String> = ["opencode-go", "opencode"]
-        .iter()
-        .filter_map(|name| auth.get(*name))
-        .filter(|entry| entry["type"] == "api")
-        .filter_map(|entry| entry["key"].as_str().map(str::to_string))
-        .collect();
-    keys.dedup();
-    keys
+    let _ = conn.busy_timeout(Duration::from_millis(400));
+    let Ok(mut stmt) = conn.prepare(
+        "SELECT integration_id, value FROM credential \
+         WHERE integration_id IN ('opencode-go', 'opencode') \
+         ORDER BY integration_id = 'opencode-go' DESC, active DESC, time_updated DESC",
+    ) else {
+        return Vec::new();
+    };
+    stmt.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))
+        .map(|rows| {
+            rows.flatten()
+                .filter_map(|(id, value)| Some((id, serde_json::from_str(&value).ok()?)))
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// One key's answer from `GO_USAGE_URL`.
@@ -279,7 +315,8 @@ fn go_limits_error(text: &str) -> String {
 /// The user signed opencode in to a Go plan: its limits are worth asking for
 /// even with no opencode tile open.
 pub fn opencode_go_signed_in() -> bool {
-    opencode_auth().is_some_and(|auth| auth.contains_key("opencode-go"))
+    opencode_credentials().iter().any(|(id, _)| id == "opencode-go")
+        || opencode_auth().is_some_and(|auth| auth.contains_key("opencode-go"))
 }
 
 fn parse_go_limits(text: &str) -> Option<Vec<Limit>> {
