@@ -575,59 +575,58 @@ fn update_row(app: &TermdenApp, cx: &mut Context<TermdenApp>) -> AnyElement {
 fn service_row(app: &TermdenApp, cx: &mut Context<TermdenApp>) -> AnyElement {
     let theme = &app.theme;
     let on = crate::service::installed();
-    let note = app.service_note.clone().unwrap_or_else(|| {
-        if on {
-            "On: runs at login, window or not".into()
-        } else {
-            "Keep agents and the phone going with the window closed".into()
-        }
-    });
-    row("Run in the background", theme)
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(8.))
         .child(
+            row("Run in the background", theme).child(
+                div()
+                    .id("toggle-service")
+                    .px(px(10.))
+                    .h(px(26.))
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .rounded(px(7.))
+                    .border_1()
+                    .border_color(theme.text.opacity(0.10))
+                    .text_size(theme.ui(10.5))
+                    .text_color(theme.subtext)
+                    .cursor_pointer()
+                    .hover(|style| style.bg(theme.surface0))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.service_note = Some("Working...".into());
+                        cx.notify();
+                        // loginctl may wait on a polkit prompt: off the UI thread.
+                        cx.spawn(async move |this, cx| {
+                            let result = cx
+                                .background_executor()
+                                .spawn(async move {
+                                    if on {
+                                        crate::service::disable()
+                                    } else {
+                                        crate::service::enable()
+                                    }
+                                })
+                                .await;
+                            let _ = this.update(cx, |this, cx| {
+                                this.service_note =
+                                    Some(result.unwrap_or_else(|e| format!("Failed: {e}")));
+                                cx.notify();
+                            });
+                        })
+                        .detach();
+                    }))
+                    .child(if on { "Turn off" } else { "Turn on" }),
+            ),
+        )
+        // Only what the last press did (boot or login only, or an error).
+        .children(app.service_note.clone().map(|note| {
             div()
-                .flex()
-                .items_center()
-                .gap(px(10.))
-                .text_size(theme.ui(10.5))
+                .text_size(theme.ui(10.))
                 .text_color(theme.subtext)
                 .child(note)
-                .child(
-                    div()
-                        .id("toggle-service")
-                        .px(px(10.))
-                        .h(px(26.))
-                        .flex()
-                        .flex_none()
-                        .items_center()
-                        .rounded(px(7.))
-                        .border_1()
-                        .border_color(theme.text.opacity(0.10))
-                        .cursor_pointer()
-                        .hover(|style| style.bg(theme.surface0))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.service_note = Some("Working...".into());
-                            cx.notify();
-                            // loginctl may wait on a polkit prompt: off the UI thread.
-                            cx.spawn(async move |this, cx| {
-                                let result = cx
-                                    .background_executor()
-                                    .spawn(async move {
-                                        if on {
-                                            crate::service::disable()
-                                        } else {
-                                            crate::service::enable()
-                                        }
-                                    })
-                                    .await;
-                                let _ = this.update(cx, |this, cx| {
-                                    this.service_note = Some(result.unwrap_or_else(|e| format!("Failed: {e}")));
-                                    cx.notify();
-                                });
-                            })
-                            .detach();
-                        }))
-                        .child(if on { "Turn off" } else { "Turn on" }),
-                ),
-        )
+        }))
         .into_any_element()
 }
