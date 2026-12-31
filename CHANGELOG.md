@@ -5,6 +5,15 @@ publishes the section for a tag as its release notes, and the in-app update
 popup shows it: write a `## vX.Y.Z` section before tagging (CI refuses tags
 without one). Keep it to what users notice, one line each.
 
+## v0.13.2
+
+- Run termden in the background: Settings can install a service that keeps your agents and the phone connection going from boot, with the window closed
+- opencode Go limits (5 hours, week, month) show with any opencode version, with no opencode tile open, and say why when they can't be read (an expired key, no Go plan)
+- Phone: opencode agents show as opencode, not Claude, and interrupting one works
+- Phone: plan limits show when they reset, and still show with the PC's window closed
+- Share links: every file has a Download button
+- Phone: a smaller close button on put-away workspaces
+
 ## v0.13.1
 
 - Phone: update termden on the PC from the phone; it installs the latest release and restarts there, and your agents keep running
