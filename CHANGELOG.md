@@ -5,6 +5,12 @@ publishes the section for a tag as its release notes, and the in-app update
 popup shows it: write a `## vX.Y.Z` section before tagging (CI refuses tags
 without one). Keep it to what users notice, one line each.
 
+## v0.13.5
+
+- Phone: with termden's window closed, plan limits answer at once instead of making the phone wait for opencode, which could stall the app
+- Phone: a connection that keeps answering late is redialed instead of failing every request with "the PC took too long"
+- Phone: a spinner while a result file downloads or opens, and update bars are wavy from start to end
+
 ## v0.13.4
 
 - opencode Go limits show again with opencode 2, which keeps its keys in its database instead of auth.json
