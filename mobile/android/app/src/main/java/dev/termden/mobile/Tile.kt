@@ -135,7 +135,7 @@ fun TileScreen(model: AppModel, id: Long) {
                 Text(h?.name ?: "#$id", fontSize = 16.5.sp, fontWeight = FontWeight.Bold, maxLines = 1)
                 val line = when {
                     h == null -> "Closed"
-                    model.linkDown -> "Reconnecting..."
+                    model.linkDown -> model.linkDownText
                     h.exited -> "Exited"
                     h.status == "needs-input" -> "Waiting for your answer"
                     else -> listOfNotNull(h.status.replaceFirstChar { it.uppercase() }, h.title).joinToString(", ")

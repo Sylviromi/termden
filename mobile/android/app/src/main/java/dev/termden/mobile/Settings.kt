@@ -79,7 +79,7 @@ fun SettingsScreen(model: AppModel) {
         Column(Modifier.verticalScroll(rememberScrollState()).padding(start = 14.dp, end = 14.dp, bottom = 24.dp)) {
             Label("Connection")
             Grouped({
-                GroupItem(model.host, Glyphs.Monitor, sub = if (model.linkDown) "Reconnecting..." else "Connected") {}
+                GroupItem(model.host, Glyphs.Monitor, sub = if (model.linkDown) model.linkDownText else "Connected") {}
             })
             if (limits.isNotEmpty()) {
                 Label("Plan usage")

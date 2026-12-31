@@ -176,7 +176,7 @@ private fun HomeHeader(model: AppModel, shown: List<Workspace>) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Box(Modifier.size(8.dp).clip(CircleShape).background(if (model.linkDown) p.yellow else p.green))
                 Text(
-                    if (model.linkDown) "Reconnecting..." else if (working > 0) "Connected, $working working" else "Connected",
+                    if (model.linkDown) model.linkDownText else if (working > 0) "Connected, $working working" else "Connected",
                     color = p.subtext, fontSize = 12.5.sp,
                 )
             }

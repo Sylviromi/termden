@@ -162,8 +162,14 @@ class AppModel(private val app: Termden) {
     // The PC answers `pc-update` from the release that added `pc-version`
     // on, so a known version means the phone can update it.
     var pcCanUpdate by mutableStateOf(false)
-    // Progress of an update started from here; empty when none runs.
+    // Progress of an update started from here: its step (empty when none
+    // runs), the download's fraction (null while it can't be measured), and
+    // whether the PC is restarting into it, when the link drops on purpose.
     var pcUpdate by mutableStateOf("")
+    var pcUpdateProgress by mutableStateOf<Float?>(null)
+    var pcRestarting by mutableStateOf(false)
+    /** What the header says while the link is down. */
+    val linkDownText get() = if (pcRestarting) "Restarting termden on the PC..." else "Reconnecting..."
     var muted by mutableStateOf(setOf<Long>())
     /** The home screen's workspace chip: null for All, AWAY for put away. */
     var homeFilter by mutableStateOf<Long?>(null)
@@ -254,7 +260,8 @@ class AppModel(private val app: Termden) {
      *  (agents keep running), following along until it answers again. */
     fun updatePc() {
         if (pcUpdate.isNotEmpty()) return
-        pcUpdate = "Asking the PC to update..."
+        pcUpdate = "Asking the PC to update"
+        pcUpdateProgress = null
         scope.launch {
             try {
                 call("pc-update")
@@ -263,49 +270,58 @@ class AppModel(private val app: Termden) {
                 if (!e.linkLost) error = e.message ?: ""
                 return@launch
             }
-            var restarting = false
-            // About ten minutes: the download alone may take a few.
-            repeat(300) {
-                delay(2000)
-                val status = try {
-                    call("pc-update-status").trim()
-                } catch (e: Failure) {
-                    // The window and the phone link drop for a moment while
-                    // the PC restarts.
-                    if (restarting || e.linkLost || e.message?.contains("window is not open") == true) return@repeat
-                    pcUpdate = ""
-                    error = e.message ?: ""
-                    return@launch
+            try {
+                followPcUpdate()
+            } finally {
+                pcUpdate = ""
+                pcUpdateProgress = null
+                pcRestarting = false
+            }
+        }
+    }
+
+    private suspend fun followPcUpdate() {
+        // About ten minutes: the download alone may take a few.
+        repeat(300) {
+            delay(2000)
+            val status = try {
+                call("pc-update-status").trim()
+            } catch (e: Failure) {
+                // The window and the phone link drop for a moment while the
+                // PC restarts.
+                if (pcRestarting || e.linkLost || e.message?.contains("window is not open") == true) return@repeat
+                error = e.message ?: ""
+                return
+            }
+            val words = status.split(' ', limit = 3)
+            val tag = words.getOrElse(1) { "" }
+            when (words[0]) {
+                "checking" -> pcUpdate = "Looking for the latest release"
+                "downloading" -> {
+                    pcUpdate = "Downloading $tag"
+                    pcUpdateProgress = (words.getOrElse(2) { "0" }.toIntOrNull() ?: 0) / 100f
                 }
-                val words = status.split(' ', limit = 3)
-                when (words[0]) {
-                    "checking" -> pcUpdate = "Looking for the latest release..."
-                    "downloading" -> pcUpdate = "Downloading ${words.getOrElse(1) { "" }}: ${words.getOrElse(2) { "0" }}%"
-                    "installed" -> {
-                        restarting = true
-                        pcUpdate = "Installed ${words.getOrElse(1) { "" }}, restarting termden on the PC..."
-                    }
-                    "failed" -> {
-                        pcUpdate = ""
-                        error = "The PC's update failed: ${words.getOrElse(2) { "unknown error" }}"
-                        return@launch
-                    }
-                    "unreachable" -> {
-                        pcUpdate = ""
-                        error = "The PC could not reach GitHub to download the update"
-                        return@launch
-                    }
-                    // A restarted window has no update on offer: done.
-                    "up-to-date" -> {
-                        pcUpdate = ""
-                        checkPcVersion()
-                        return@launch
-                    }
+                "installed" -> {
+                    pcRestarting = true
+                    pcUpdate = "Installed $tag, restarting termden on the PC"
+                    pcUpdateProgress = null
+                }
+                "failed" -> {
+                    error = "The PC's update failed: ${words.getOrElse(2) { "unknown error" }}"
+                    return
+                }
+                "unreachable" -> {
+                    error = "The PC could not reach GitHub to download the update"
+                    return
+                }
+                // A restarted window has no update on offer: done.
+                "up-to-date" -> {
+                    checkPcVersion()
+                    return
                 }
             }
-            pcUpdate = ""
-            error = "The PC's update did not finish; check termden on the PC"
         }
+        error = "The PC's update did not finish; check termden on the PC"
     }
 
     /** `a` is an older release than `b`; an empty `a` is older than anything. */
