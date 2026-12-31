@@ -228,7 +228,8 @@ fn go_usage(key: &str) -> Result<Vec<Limit>, String> {
 /// holds nothing.
 fn go_limits_from_opencode() -> Option<Result<Vec<Limit>, String>> {
     let out = std::process::Command::new("timeout")
-        .args(["30", "opencode", "api", "--standalone", "GET"])
+        // Well under the phone's 20 s reply timeout, which `stats` must answer in.
+        .args(["10", "opencode", "api", "--standalone", "GET"])
         .arg("/api/experimental/usage/limits")
         .current_dir(std::env::temp_dir())
         .stdin(std::process::Stdio::null())

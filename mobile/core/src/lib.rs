@@ -26,8 +26,11 @@ uniffi::setup_scaffolding!();
 
 const APP: &str = "termden";
 const MAX_FRAME: usize = 16 << 20;
-/// A reply slower than this means the link is dead; the next call redials.
+/// A reply slower than this gets the link checked (`link_alive`); a dead one
+/// is dropped and the next call redials.
 const REPLY_TIMEOUT: Duration = Duration::from_secs(20);
+/// How long a frame may take to arrive while checking a link.
+const PROBE_TIMEOUT: Duration = Duration::from_secs(15);
 /// Long polls (`wait-state`, `conversation ... wait`): the PC holds them 25 s.
 const WAIT_TIMEOUT: Duration = Duration::from_secs(40);
 /// This build's number (`scripts/android.sh` sets it from the commit count).
@@ -120,6 +123,8 @@ struct Live {
     pending: Pending,
     /// Set when the reader stops: the next request dials again.
     dead: Arc<AtomicBool>,
+    /// Frames received so far, to tell a slow reply from a dead link.
+    heard: Arc<AtomicU64>,
 }
 
 impl Live {
@@ -127,14 +132,15 @@ impl Live {
         // Dead links show up as replies that never come (REPLY_TIMEOUT), not
         // as a quiet reader: the link idles between long polls.
         let _ = link.set_read_timeout(None);
-        let live = Live { link: Arc::new(link), pending: Pending::default(), dead: Arc::default() };
-        let (link, pending, dead) = (live.link.clone(), live.pending.clone(), live.dead.clone());
+        let live = Live { link: Arc::new(link), pending: Pending::default(), dead: Arc::default(), heard: Arc::default() };
+        let (link, pending, dead, heard) = (live.link.clone(), live.pending.clone(), live.dead.clone(), live.heard.clone());
         std::thread::spawn(move || {
             let error = loop {
                 let message = match link.recv() {
                     Ok(message) => message,
                     Err(e) => break format!("connection lost: {e}"),
                 };
+                heard.fetch_add(1, Ordering::Relaxed);
                 match untag(&message) {
                     Some((id, reply)) => {
                         if let Some(tx) = pending.lock().unwrap().remove(&id) {
@@ -328,11 +334,13 @@ impl Phone {
 
     /// One request over the link; others may be in flight at the same time.
     /// A link found dead on send is redialed once; a lost reply is not
-    /// retried, since the PC may already have typed the line.
+    /// retried, since the PC may already have typed the line. A late reply
+    /// fails only its own request while the link still carries anything, so
+    /// one slow answer does not drop the others and redial in a loop.
     fn request(&self, line: &str) -> R<Vec<u8>> {
         let id = self.next.fetch_add(1, Ordering::Relaxed) + 1;
         let (tx, rx) = mpsc::channel();
-        let link = {
+        let (link, pending, heard) = {
             let mut slot = self.live.lock().unwrap();
             let mut attempt = 0;
             loop {
@@ -344,7 +352,7 @@ impl Phone {
                 let live = slot.as_ref().expect("connected above");
                 live.pending.lock().unwrap().insert(id, tx.clone());
                 match live.link.send(format!("#{id} {line}").as_bytes()) {
-                    Ok(()) => break live.link.clone(),
+                    Ok(()) => break (live.link.clone(), live.pending.clone(), live.heard.clone()),
                     Err(e) => {
                         live.pending.lock().unwrap().remove(&id);
                         live.link.shutdown();
@@ -361,12 +369,40 @@ impl Phone {
         match rx.recv_timeout(wait) {
             Ok(reply) => reply,
             Err(RecvTimeoutError::Timeout) => {
+                pending.lock().unwrap().remove(&id);
+                if self.link_alive(&link, &pending, &heard) {
+                    return Err("the PC took too long to answer this; try again".into());
+                }
                 // The reader then fails whatever else was waiting on this link.
                 link.shutdown();
                 Err("connection lost: the PC did not answer".into())
             }
             Err(RecvTimeoutError::Disconnected) => Err("connection lost".into()),
         }
+    }
+
+    /// Whether the link still carries frames: a `ping` goes out, and any frame
+    /// arriving within PROBE_TIMEOUT (its answer, or one queued before it)
+    /// shows the PC is there.
+    fn link_alive(&self, link: &Link, pending: &Pending, heard: &AtomicU64) -> bool {
+        let before = heard.load(Ordering::Relaxed);
+        let id = self.next.fetch_add(1, Ordering::Relaxed) + 1;
+        let (tx, _rx) = mpsc::channel();
+        pending.lock().unwrap().insert(id, tx);
+        let sent = link.send(format!("#{id} ping").as_bytes()).is_ok();
+        let start = std::time::Instant::now();
+        let alive = sent
+            && loop {
+                if heard.load(Ordering::Relaxed) != before {
+                    break true;
+                }
+                if start.elapsed() > PROBE_TIMEOUT {
+                    break false;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            };
+        pending.lock().unwrap().remove(&id);
+        alive
     }
 
     fn watch_loop(&self, alerts: &dyn Alerts) {
