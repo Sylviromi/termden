@@ -266,8 +266,15 @@ fn mail_hook(me: Option<&str>) -> Result<(), String> {
         return Ok(());
     };
     let mail: Vec<serde_json::Value> = serde_json::from_str(&raw).unwrap_or_default();
-    let Some(text) = hook_context(&mail) else {
-        return Ok(());
+    let phone = (event == "UserPromptSubmit")
+        .then(|| request(&format!("phone-note {me}")).ok())
+        .flatten()
+        .filter(|note| !note.trim().is_empty());
+    let text = match (phone, hook_context(&mail)) {
+        (Some(note), Some(mail)) => format!("{}\n\n{mail}", note.trim()),
+        (Some(note), None) => note.trim().to_string(),
+        (None, Some(mail)) => mail,
+        (None, None) => return Ok(()),
     };
     println!(
         "{}",
@@ -277,8 +284,10 @@ fn mail_hook(me: Option<&str>) -> Result<(), String> {
         }})
     );
     let _ = std::io::stdout().flush();
-    let ids: Vec<String> = mail.iter().map(|m| m["id"].to_string()).collect();
-    let _ = request(&format!("mail-ack {me} {}", ids.join(",")));
+    if !mail.is_empty() {
+        let ids: Vec<String> = mail.iter().map(|m| m["id"].to_string()).collect();
+        let _ = request(&format!("mail-ack {me} {}", ids.join(",")));
+    }
     Ok(())
 }
 

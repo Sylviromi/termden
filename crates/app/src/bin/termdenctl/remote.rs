@@ -46,6 +46,7 @@ const ALLOWED: &[&str] = &[
     "restart",
     "activate",
     "unload",
+    "remove-workspace",
     "mail-send",
     "inbox",
     // Served by `answer` itself:
@@ -519,6 +520,10 @@ fn answer(line: &str) -> Vec<u8> {
         return format!("error: {e}").into_bytes();
     }
     let words: Vec<&str> = line.split_whitespace().collect();
+    if let ["send" | "key" | "upload", h, ..] = words.as_slice() {
+        // So the agent hears its user is away from the PC: see `PHONE_NOTE`.
+        let _ = crate::request(&format!("phone-input {h}"));
+    }
     let local = match words.as_slice() {
         ["screen", h, "ansi"] => Some(capture(h, None)),
         ["history", h, lines, "ansi"] => Some(capture(h, Some(lines))),
@@ -968,20 +973,76 @@ fn harness_info(harness: &str) -> Result<(u32, HarnessKind, String), String> {
 const CLAUDE_MODELS: [(&str, &str); 3] =
     [("opus", "Opus"), ("sonnet", "Sonnet"), ("haiku", "Haiku")];
 
+fn opencode_cache_dir() -> Option<PathBuf> {
+    std::env::var_os("XDG_CACHE_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache")))
+}
+
+fn opencode_catalogue() -> Option<serde_json::Value> {
+    let text = fs::read_to_string(opencode_cache_dir()?.join("opencode/models.json")).ok()?;
+    serde_json::from_str(&text).ok()
+}
+
 /// opencode's model catalogue (models.dev, cached by opencode): the display
 /// names its model picker filters on, for `provider/model`.
 fn opencode_names(model: &str) -> Option<(String, String)> {
     let (provider, id) = model.split_once('/')?;
-    let cache = std::env::var_os("XDG_CACHE_HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache")))?;
-    let text = fs::read_to_string(cache.join("opencode/models.json")).ok()?;
-    let catalogue: serde_json::Value = serde_json::from_str(&text).ok()?;
+    let catalogue = opencode_catalogue()?;
     let provider = &catalogue[provider];
     Some((
         provider["models"][id]["name"].as_str()?.to_string(),
         provider["name"].as_str()?.to_string(),
     ))
+}
+
+/// Providers opencode actually has credentials for, from its own
+/// `auth.json`, so the phone offers models it can really switch to.
+fn opencode_providers() -> Vec<String> {
+    let data = std::env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")));
+    let Some(data) = data else {
+        return Vec::new();
+    };
+    let Ok(text) = fs::read_to_string(data.join("opencode/auth.json")) else {
+        return Vec::new();
+    };
+    serde_json::from_str::<serde_json::Value>(&text)
+        .ok()
+        .and_then(|v| v.as_object().map(|o| o.keys().cloned().collect()))
+        .unwrap_or_default()
+}
+
+/// Every model of every authenticated provider, from the cached catalogue:
+/// the real list its own `/models` picker offers, not just what was used
+/// before.
+fn opencode_available(providers: &[String]) -> Vec<serde_json::Value> {
+    let Some(catalogue) = opencode_catalogue() else {
+        return Vec::new();
+    };
+    let mut options = Vec::new();
+    for provider_id in providers {
+        let provider = &catalogue[provider_id];
+        let Some(name) = provider["name"].as_str() else {
+            continue;
+        };
+        let Some(models) = provider["models"].as_object() else {
+            continue;
+        };
+        for (model_id, model) in models {
+            let Some(label) = model["name"].as_str() else {
+                continue;
+            };
+            options.push(serde_json::json!({
+                "id": format!("{provider_id}/{model_id}"),
+                "label": label,
+                "detail": name,
+            }));
+        }
+    }
+    options.sort_by(|a, b| a["label"].as_str().cmp(&b["label"].as_str()));
+    options
 }
 
 /// The model a tile runs and the ones it can switch to, as JSON
@@ -1006,13 +1067,20 @@ fn models(harness: &str) -> Result<String, String> {
             let (current, recent) =
                 termden_core::conversation::opencode_models(termden_core::HarnessId::new(id), 8);
             let current = current.map(|m| opencode_names(&m).map_or(m, |(name, _)| name));
-            let options: Vec<_> = recent
-                .iter()
-                .filter_map(|model| {
-                    let (name, provider) = opencode_names(model)?;
-                    Some(serde_json::json!({ "id": model, "label": name, "detail": provider }))
-                })
-                .collect();
+            let options = opencode_available(&opencode_providers());
+            // No auth.json or an unreadable catalogue: fall back to the
+            // models actually used before, better than an empty list.
+            let options = if options.is_empty() {
+                recent
+                    .iter()
+                    .filter_map(|model| {
+                        let (name, provider) = opencode_names(model)?;
+                        Some(serde_json::json!({ "id": model, "label": name, "detail": provider }))
+                    })
+                    .collect()
+            } else {
+                options
+            };
             (current, options)
         }
         _ => return Err("only Claude and opencode tiles have a model".into()),

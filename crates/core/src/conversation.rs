@@ -60,8 +60,7 @@ pub fn conversation(id: HarnessId, kind: HarnessKind, limit: usize) -> Vec<Turn>
         HarnessKind::ClaudeCode => claude_sessions(id)
             .last()
             .and_then(|s| claude_transcript(s))
-            .and_then(|path| tail(&path))
-            .map(|text| claude_turns(&text))
+            .map(|path| claude_turns_enough(&path, limit))
             .unwrap_or_default(),
         HarnessKind::OpenCode => latest_opencode(&opencode_sessions(id, 0))
             .map(|s| opencode_turns(&s, limit))
@@ -73,21 +72,43 @@ pub fn conversation(id: HarnessId, kind: HarnessKind, limit: usize) -> Vec<Turn>
     turns
 }
 
-fn tail(path: &std::path::Path) -> Option<String> {
+/// Reads a growing tail of `path` until it holds at least `limit` turns or
+/// the whole file: a tail sized for turns of plain text starves `limit` when
+/// recent turns are a few huge tool calls (a big diff, a long file read), so
+/// a fixed window silently hid everything behind them instead of paging to it.
+fn claude_turns_enough(path: &std::path::Path, limit: usize) -> Vec<Turn> {
+    let mut window = TAIL_BYTES;
+    loop {
+        let Some((text, covers_all)) = tail(path, window) else {
+            return Vec::new();
+        };
+        let turns = claude_turns(&text);
+        if turns.len() >= limit || covers_all {
+            return turns;
+        }
+        window = window.saturating_mul(2);
+    }
+}
+
+/// `path`'s last `bytes`, and whether that was the whole file.
+fn tail(path: &std::path::Path, bytes: u64) -> Option<(String, bool)> {
     let mut file = File::open(path).ok()?;
     let len = file.metadata().ok()?.len();
-    file.seek(SeekFrom::Start(len.saturating_sub(TAIL_BYTES)))
-        .ok()?;
-    let mut bytes = Vec::new();
-    file.read_to_end(&mut bytes).ok()?;
-    let text = String::from_utf8_lossy(&bytes).into_owned();
+    let covers_all = len <= bytes;
+    file.seek(SeekFrom::Start(len.saturating_sub(bytes))).ok()?;
+    let mut raw = Vec::new();
+    file.read_to_end(&mut raw).ok()?;
+    let text = String::from_utf8_lossy(&raw).into_owned();
     // A cut-off first line would not parse anyway; drop it.
-    Some(match len > TAIL_BYTES {
-        true => text
-            .split_once('\n')
-            .map_or(String::new(), |(_, rest)| rest.to_string()),
-        false => text,
-    })
+    Some((
+        match covers_all {
+            true => text,
+            false => text
+                .split_once('\n')
+                .map_or(String::new(), |(_, rest)| rest.to_string()),
+        },
+        covers_all,
+    ))
 }
 
 fn clip(text: &str, max: usize) -> String {

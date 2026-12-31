@@ -117,6 +117,20 @@ export default {
       }
     }
 
+    // While the user writes from the phone, termden's note that they are away
+    // from the PC (no localhost, no screen) goes into the system prompt, out
+    // of the transcript. Checked at each prompt; mail we deliver is skipped.
+    let phoneNote = ""
+    try {
+      void ctx.session.hook("prompt", async (event) => {
+        if (String(event.prompt?.text ?? "").startsWith("📬")) return
+        phoneNote = await request(`phone-note ${me}`).catch(() => "")
+      })
+      void ctx.session.hook("context", (event) => {
+        if (phoneNote && Array.isArray(event.system)) event.system.push({ type: "text", text: phoneNote })
+      })
+    } catch {}
+
     const timer = setInterval(pull, POLL_MS)
     return () => {
       clearInterval(timer)

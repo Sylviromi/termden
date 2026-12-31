@@ -201,6 +201,24 @@ fn opencode_config_dir() -> Option<PathBuf> {
     Some(config.join("opencode"))
 }
 
+/// opencode's cached model catalogue (models.dev), keyed by provider id.
+fn opencode_catalogue() -> Option<Value> {
+    let cache = match std::env::var("XDG_CACHE_HOME") {
+        Ok(dir) if !dir.is_empty() => PathBuf::from(dir),
+        _ => PathBuf::from(std::env::var("HOME").ok()?).join(".cache"),
+    };
+    let text = fs::read_to_string(cache.join("opencode/models.json")).ok()?;
+    serde_json::from_str(&text).ok()
+}
+
+/// A model's context window (`provider/model`), from that catalogue: the
+/// piece needed to turn opencode's raw context token count into the same
+/// kind of percentage Claude's status line reports.
+pub fn opencode_context_limit(model: &str) -> Option<u64> {
+    let (provider, id) = model.split_once('/')?;
+    opencode_catalogue()?[provider]["models"][id]["limit"]["context"].as_u64()
+}
+
 /// Incremental reader for one Claude Code session: its transcript plus the
 /// subagent transcripts Claude Code keeps in `<session>/subagents/`.
 ///

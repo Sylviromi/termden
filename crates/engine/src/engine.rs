@@ -2,7 +2,7 @@
 //! headless tmux client per harness, without a window. `termdend` runs it;
 //! the window draws a copy of its state and sends it control lines.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
@@ -35,6 +35,16 @@ pub enum PluginRun {
     NeedsInput,
 }
 
+/// How long a harness's derived status must sit away from `NeedsInput`
+/// before a later `NeedsInput` counts as a new question rather than the same
+/// one still on screen: the screen-scrape that drives it flickers on and off
+/// for seconds at a time while someone types a free-text reply, so a bare
+/// status change is the wrong signal to notify on.
+const NEEDS_INPUT_GAP: Duration = Duration::from_secs(8);
+
+/// Told to an agent with each prompt while its user writes from the phone.
+pub const PHONE_NOTE: &str = "The user is writing from their phone, away from this PC: they cannot open localhost URLs, see this PC's screen or windows, or run commands on it. Show images, renders and files with termden_show_results (the phone can open and share them), and do not ask them to check something on the PC.";
+
 /// Grid a new session starts with, until a window attaches and sizes it.
 const NEW_SIZE: (u16, u16) = (120, 36);
 /// Cell size handed to the PTY; nothing draws it, so any sane value works.
@@ -63,6 +73,12 @@ pub struct Engine {
     /// Last `mail-pull` of a harness's plugin, and the run state it reported.
     pub mail_plugin: HashMap<HarnessId, Instant>,
     pub plugin_run: HashMap<HarnessId, PluginRun>,
+    /// Last tick a harness's derived status was `NeedsInput`, flicker and
+    /// all (see `NEEDS_INPUT_GAP`): drives notifying once per question.
+    pub needs_input_seen: HashMap<HarnessId, Instant>,
+    /// Tiles whose latest typing came from the phone, until someone types
+    /// into them on the PC: their agents get `PHONE_NOTE` with each prompt.
+    pub from_phone: HashSet<HarnessId>,
     /// Last time each workspace was active or had terminal traffic; idle
     /// agent-less ones unload (`unload_idle`).
     pub busy_at: HashMap<WorkspaceId, Instant>,
@@ -148,6 +164,8 @@ impl Engine {
             urgent_since: HashMap::new(),
             mail_plugin: HashMap::new(),
             plugin_run: HashMap::new(),
+            needs_input_seen: HashMap::new(),
+            from_phone: HashSet::new(),
             busy_at: HashMap::new(),
             sessions: HashMap::new(),
             events: channel(),
@@ -262,6 +280,7 @@ impl Engine {
                 id,
                 &harness.name,
                 harness.kind,
+                &cwd,
                 workspace.home,
                 crate::launch::memory_project(&workspace.path, workspace.home).as_deref(),
             )
@@ -362,12 +381,26 @@ impl Engine {
                 }
             } else if session.last_output.elapsed() < Duration::from_millis(1500) && quiet_typing {
                 HarnessStatus::Working
+            } else if plugin_run.is_none()
+                // In the focused tile the list is in front of the user, often
+                // one they opened themselves (/model, /resume), as for the bell.
+                && self.focused != Some(*id)
+                && termden_core::prompt::prompt(id.raw(), &session.screen_text(), false).is_some()
+            {
+                // Claude Code has no plugin to report step boundaries, and not
+                // every question rings the terminal bell (a folder-trust
+                // dialog, a model switch); read the screen itself so one
+                // doesn't sit unnoticed until someone happens to open the tile.
+                HarnessStatus::NeedsInput
             } else {
                 HarnessStatus::Idle
             };
             updates.push((*id, status));
         }
         for (id, status) in updates {
+            if status == HarnessStatus::NeedsInput {
+                self.notify_needs_input(id);
+            }
             if self.harness(id).is_some_and(|(_, h)| h.status != status) {
                 self.set_status(id, status);
                 self.version += 1;
@@ -375,16 +408,34 @@ impl Engine {
         }
     }
 
+    /// The desktop "needs your input" ping, once per question rather than
+    /// once per screen-scrape flicker: see `NEEDS_INPUT_GAP`.
+    fn notify_needs_input(&mut self, id: HarnessId) {
+        let fresh = self
+            .needs_input_seen
+            .insert(id, Instant::now())
+            .is_none_or(|at| at.elapsed() > NEEDS_INPUT_GAP);
+        // Agents already waiting when termden starts are not news.
+        if !fresh || self.started.elapsed() <= Duration::from_secs(15) {
+            return;
+        }
+        let Some((_, harness)) = self.harness(id) else {
+            return;
+        };
+        if harness.kind == HarnessKind::Shell {
+            return;
+        }
+        notify(&harness.name, "needs your input");
+    }
+
     pub fn set_status(&mut self, id: HarnessId, status: HarnessStatus) {
         let mut first_work = false;
         let mut unannounced = false;
-        let mut changed = false;
         if let Some(harness) = self
             .workspaces
             .iter_mut()
             .find_map(|workspace| workspace.harness_mut(id))
         {
-            changed = harness.status != status;
             harness.status = status;
             unannounced = status == HarnessStatus::Working
                 && harness.kind != HarnessKind::Shell
@@ -406,15 +457,6 @@ impl Engine {
         // Names are assigned at creation; the first sign of work is arrival.
         if unannounced {
             self.announce_name(id);
-        }
-        // Agents already waiting when termden starts are not news.
-        if status == HarnessStatus::NeedsInput
-            && changed
-            && self.started.elapsed() > Duration::from_secs(15)
-            && let Some((_, harness)) = self.harness(id)
-            && harness.kind != HarnessKind::Shell
-        {
-            notify(&harness.name, "needs your input");
         }
     }
 

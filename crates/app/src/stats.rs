@@ -249,10 +249,17 @@ fn collect(
                 }
                 _ => Vec::new(),
             };
-            let cache = (agent.kind == HarnessKind::OpenCode)
+            let last_reply = (agent.kind == HarnessKind::OpenCode)
                 .then(|| sessions.last())
                 .flatten()
-                .and_then(|session| stats::opencode_last_reply(session))
+                .and_then(|session| stats::opencode_last_reply(session));
+            // The same shape Claude's status line reports, from the model's
+            // own context window rather than a fixed plan limit.
+            let opencode_context_percent = last_reply.as_ref().and_then(|reply| {
+                let limit = stats::opencode_context_limit(&reply.model)?;
+                (limit > 0).then(|| (reply.context as f64 / limit as f64 * 100.).min(100.))
+            });
+            let cache = last_reply
                 .filter(|reply| reply.context >= CACHE_MIN_TOKENS)
                 .map(|reply| {
                     let known = oc
@@ -331,7 +338,9 @@ fn collect(
             agents.push(AgentStats {
                 id: agent.id,
                 usage,
-                context_percent: status.and_then(|status| status.context_percent),
+                context_percent: status
+                    .and_then(|status| status.context_percent)
+                    .or(opencode_context_percent),
                 cache,
                 mcp: agent_mcp,
                 started: start,

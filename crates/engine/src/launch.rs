@@ -3,7 +3,7 @@
 //! per process (flags, env, files in our runtime dir), never global dotfiles.
 
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde_json::json;
 use termden_core::state::{control_socket, runtime_dir};
@@ -51,6 +51,7 @@ pub fn command(
     id: HarnessId,
     name: &str,
     kind: HarnessKind,
+    cwd: &Path,
     home: bool,
     memory: Option<&str>,
 ) -> String {
@@ -58,12 +59,38 @@ pub fn command(
     if !matches!(kind, HarnessKind::ClaudeCode | HarnessKind::OpenCode) {
         return base.into();
     }
+    if kind == HarnessKind::ClaudeCode {
+        // Mobile can't see or answer the folder-trust prompt, which otherwise
+        // freezes a fresh agent on its first turn; termden created this
+        // directory itself (or the user pointed it at it), so trust it.
+        trust_dir(cwd);
+    }
     match write_config(id, name, kind, home, memory) {
         Some(command) => command,
         None => {
             eprintln!("termden: could not write launch config; starting {base} plain");
             base.into()
         }
+    }
+}
+
+/// Mark `dir` as trusted in `~/.claude.json`, the same flag Claude Code sets
+/// once a user answers its workspace-trust prompt, so a freshly spawned
+/// harness never blocks on that prompt waiting for input nobody can give it.
+fn trust_dir(dir: &Path) {
+    let Ok(home) = std::env::var("HOME") else {
+        return;
+    };
+    let path = PathBuf::from(home).join(".claude.json");
+    let mut config: serde_json::Value = fs::read_to_string(&path)
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_else(|| json!({}));
+    let key = dir.to_string_lossy().to_string();
+    // Indexing a null Value with [] auto-vivifies it into an Object.
+    config["projects"][key.as_str()]["hasTrustDialogAccepted"] = json!(true);
+    if let Ok(body) = serde_json::to_string(&config) {
+        let _ = fs::write(&path, body);
     }
 }
 

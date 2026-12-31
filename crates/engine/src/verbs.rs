@@ -174,17 +174,30 @@ impl Engine {
                 "ok".into()
             }
             "typed" => {
-                let Some(session) = self
+                let Some((id, session)) = self
                     .find_harness(arg)
-                    .and_then(|id| self.sessions.get_mut(&id))
+                    .and_then(|id| Some((id, self.sessions.get_mut(&id)?)))
                 else {
                     return Some(NO_HARNESS.into());
                 };
                 session.last_input = std::time::Instant::now();
                 session.last_human = session.last_input;
                 session.draft = rest().trim().parse().unwrap_or(0);
+                self.from_phone.remove(&id);
                 "ok".into()
             }
+            "phone-input" => match self.find_harness(arg) {
+                Some(id) => {
+                    self.from_phone.insert(id);
+                    "ok".into()
+                }
+                None => NO_HARNESS.into(),
+            },
+            // Empty unless the user is on the phone: see `PHONE_NOTE`.
+            "phone-note" => match self.find_harness(arg) {
+                Some(id) if self.from_phone.contains(&id) => crate::engine::PHONE_NOTE.into(),
+                _ => String::new(),
+            },
             "focus" => match self.find_harness(arg).or_else(|| {
                 arg.and_then(|a| a.parse().ok())
                     .map(HarnessId::new)
