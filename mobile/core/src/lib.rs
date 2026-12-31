@@ -125,6 +125,8 @@ struct Live {
     dead: Arc<AtomicBool>,
     /// Frames received so far, to tell a slow reply from a dead link.
     heard: Arc<AtomicU64>,
+    /// Late replies on this link since the last timely one.
+    late: Arc<AtomicU64>,
 }
 
 impl Live {
@@ -132,7 +134,7 @@ impl Live {
         // Dead links show up as replies that never come (REPLY_TIMEOUT), not
         // as a quiet reader: the link idles between long polls.
         let _ = link.set_read_timeout(None);
-        let live = Live { link: Arc::new(link), pending: Pending::default(), dead: Arc::default(), heard: Arc::default() };
+        let live = Live { link: Arc::new(link), pending: Pending::default(), dead: Arc::default(), heard: Arc::default(), late: Arc::default() };
         let (link, pending, dead, heard) = (live.link.clone(), live.pending.clone(), live.dead.clone(), live.heard.clone());
         std::thread::spawn(move || {
             let error = loop {
@@ -334,13 +336,14 @@ impl Phone {
 
     /// One request over the link; others may be in flight at the same time.
     /// A link found dead on send is redialed once; a lost reply is not
-    /// retried, since the PC may already have typed the line. A late reply
+    /// retried, since the PC may already have typed the line. One late reply
     /// fails only its own request while the link still carries anything, so
-    /// one slow answer does not drop the others and redial in a loop.
+    /// one slow answer does not drop the others; replies that keep coming
+    /// late redial.
     fn request(&self, line: &str) -> R<Vec<u8>> {
         let id = self.next.fetch_add(1, Ordering::Relaxed) + 1;
         let (tx, rx) = mpsc::channel();
-        let (link, pending, heard) = {
+        let (link, pending, heard, late) = {
             let mut slot = self.live.lock().unwrap();
             let mut attempt = 0;
             loop {
@@ -352,7 +355,7 @@ impl Phone {
                 let live = slot.as_ref().expect("connected above");
                 live.pending.lock().unwrap().insert(id, tx.clone());
                 match live.link.send(format!("#{id} {line}").as_bytes()) {
-                    Ok(()) => break (live.link.clone(), live.pending.clone(), live.heard.clone()),
+                    Ok(()) => break (live.link.clone(), live.pending.clone(), live.heard.clone(), live.late.clone()),
                     Err(e) => {
                         live.pending.lock().unwrap().remove(&id);
                         live.link.shutdown();
@@ -367,10 +370,15 @@ impl Phone {
         };
         let wait = if line.starts_with("wait-state") || line.ends_with(" wait") { WAIT_TIMEOUT } else { REPLY_TIMEOUT };
         match rx.recv_timeout(wait) {
-            Ok(reply) => reply,
+            Ok(reply) => {
+                late.store(0, Ordering::Relaxed);
+                reply
+            }
             Err(RecvTimeoutError::Timeout) => {
                 pending.lock().unwrap().remove(&id);
-                if self.link_alive(&link, &pending, &heard) {
+                // One late reply is borne; a second before any timely one means
+                // the link is stuck, and a fresh one is the cure.
+                if late.fetch_add(1, Ordering::Relaxed) == 0 && self.link_alive(&link, &pending, &heard) {
                     return Err("the PC took too long to answer this; try again".into());
                 }
                 // The reader then fails whatever else was waiting on this link.
