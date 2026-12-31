@@ -58,6 +58,9 @@ const ALLOWED: &[&str] = &[
     "model",
     "upload",
     "pc-theme",
+    "pc-version",
+    "pc-update",
+    "pc-update-status",
     "results",
     "result-file",
     "share",
@@ -477,8 +480,10 @@ fn session(mut stream: TcpStream, keys: &HostKeys) {
 /// Actions (not the polling) and every error go to `remote.log`. Typed text
 /// is logged by length only.
 fn log_action(phone: &str, line: &str, reply: &[u8]) {
-    const POLLS: [&str; 9] = [
+    const POLLS: [&str; 11] = [
         "ping",
+        "pc-version",
+        "pc-update-status",
         "state",
         "wait-state",
         "prompt",
@@ -539,6 +544,12 @@ fn answer(line: &str) -> Vec<u8> {
         ["upload", h, name, data] => Some(upload(h, name, data)),
         // Read-only: the phone may follow the PC's theme, never set it.
         ["pc-theme"] => Some(Ok(termden_core::Config::load().theme.0)),
+        // The phone compares it with its own release and asks for an update.
+        ["pc-version"] => Some(Ok(env!("CARGO_PKG_VERSION").to_string())),
+        // Install and restart into the latest release, for a phone away from
+        // the PC; the window does it (see `update remote`).
+        ["pc-update"] => Some(crate::request("update remote")),
+        ["pc-update-status"] => Some(crate::request("update status")),
         ["results"] => Some(results()),
         ["result-file", id, i] => Some(result_file(id, i)),
         // `wait` gives the phone its longer reply timeout, for the copy.
@@ -781,7 +792,12 @@ fn result_file(id: &str, index: &str) -> Result<String, String> {
         .ok()
         .and_then(|i| set.items.get(i))
         .ok_or("no such file in the set")?;
-    let size = fs::metadata(&item.path).map_err(|e| e.to_string())?.len() as usize;
+    let size = fs::metadata(&item.path)
+        .map_err(|e| match e.kind() {
+            std::io::ErrorKind::NotFound => "the file is no longer on the PC".to_string(),
+            _ => e.to_string(),
+        })?
+        .len() as usize;
     if size > MAX_UPLOAD {
         return Err(format!(
             "file over {} MiB: share it instead",

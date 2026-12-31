@@ -176,11 +176,13 @@ impl TermdenApp {
                 self.check_now(cx);
                 "checking; `termdenctl version` shows the result in a moment".into()
             }
+            "update" if arg == Some("status") => self.update_status_line(),
             "update" => {
                 // Show the popup too, so a CLI update is visible in the window.
                 self.update_open = self.update.is_some();
                 match arg {
                     Some("show") => "ok".into(),
+                    Some("remote") => self.remote_update(cx),
                     _ => self.apply_update(cx),
                 }
             }

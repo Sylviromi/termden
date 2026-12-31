@@ -154,6 +154,9 @@ pub struct TermdenApp {
     /// Newer release tag offered in the footer (`update.rs`).
     pub update: Option<crate::update::Update>,
     pub update_open: bool,
+    /// The phone asked for this update: restart into it once installed,
+    /// since nobody is at the PC to press Restart.
+    pub update_remote: bool,
     /// Per-workspace token/MCP/uptime numbers (`stats.rs`), refreshed on the
     /// background executor.
     pub stats: crate::stats::StatsCache,
@@ -284,6 +287,7 @@ impl TermdenApp {
             hover_url: None,
             update: None,
             update_open: false,
+            update_remote: false,
             stats: Default::default(),
             stats_scroll: ScrollHandle::new(),
             scroll_lines: 0.0,

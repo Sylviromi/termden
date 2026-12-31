@@ -177,6 +177,14 @@ impl TermdenApp {
                     phase: Phase::Offered,
                 });
         }
+        if self.update_remote && !busy {
+            match self.update {
+                Some(_) => {
+                    self.apply_update(cx);
+                }
+                None => self.update_remote = false,
+            }
+        }
         cx.notify();
     }
 
@@ -220,17 +228,67 @@ impl TermdenApp {
                 .spawn(async move { install(&release, &dir, &done) })
                 .await;
             let _ = this.update(cx, |this, cx| {
+                let installed = result.is_ok();
                 if let Some(update) = this.update.as_mut() {
                     update.phase = match result {
                         Ok(()) => Phase::Installed,
                         Err(error) => Phase::Failed(error),
                     };
                 }
+                if std::mem::take(&mut this.update_remote) && installed {
+                    this.reload();
+                }
                 cx.notify();
             });
         })
         .detach();
         reply
+    }
+
+    /// `update remote`, from the phone: check, install and restart into the
+    /// latest release without anyone at the PC. Follow it with `update status`.
+    pub fn remote_update(&mut self, cx: &mut Context<Self>) -> String {
+        if install_dir().is_none() {
+            return format!("error: termden {VERSION} here is a source build: it updates by rebuilding");
+        }
+        if self.update_remote {
+            return "already updating".into();
+        }
+        self.update_remote = true;
+        match self.update {
+            Some(_) => self.apply_update(cx),
+            None => {
+                self.check_now(cx);
+                "checking for a release".into()
+            }
+        }
+    }
+
+    /// One line for the phone: `checking`, `up-to-date`, `unreachable`,
+    /// `offered <tag>`, `downloading <tag> <percent>`, `installed <tag>` or
+    /// `failed <tag> <error>`.
+    pub fn update_status_line(&self) -> String {
+        match &self.update {
+            None => match self.update_status {
+                Some("Checking…") => "checking".into(),
+                Some("Could not reach GitHub") => "unreachable".into(),
+                _ => "up-to-date".into(),
+            },
+            Some(update) => {
+                let tag = &update.release.tag;
+                match &update.phase {
+                    Phase::Offered if self.update_remote => format!("downloading {tag} 0"),
+                    Phase::Offered => format!("offered {tag}"),
+                    Phase::Downloading(done) => {
+                        let total = update.release.size.max(1);
+                        let percent = done.load(Ordering::Relaxed).min(total) * 100 / total;
+                        format!("downloading {tag} {percent}")
+                    }
+                    Phase::Installed => format!("installed {tag}"),
+                    Phase::Failed(error) => format!("failed {tag} {error}"),
+                }
+            }
+        }
     }
 
     /// Redraw on the frame tick while the progress bar moves.

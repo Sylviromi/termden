@@ -22,7 +22,7 @@ pub fn memory_project(path: &str, home: bool) -> Option<String> {
     (ok && installed).then(|| name.to_string())
 }
 
-fn prompt(id: HarnessId, name: &str, home: bool, memory: bool) -> String {
+fn prompt(id: HarnessId, name: &str, kind: HarnessKind, home: bool, memory: bool) -> String {
     let text = format!(
         "You are running inside termden as harness {} (named {name}). Other agents run in tiles \
          beside you. The termden MCP server gives you tools (in Claude Code they are named \
@@ -41,6 +41,13 @@ fn prompt(id: HarnessId, name: &str, home: bool, memory: bool) -> String {
          resize tiles.",
         id.raw(),
     );
+    // The text above is written from Claude Code's side; without this, models
+    // in opencode (DeepSeek especially) take it as their own identity.
+    let text = if kind == HarnessKind::OpenCode {
+        text + " You run in opencode, not Claude Code, on whatever model opencode is set to: when asked who or what you are, answer as that model."
+    } else {
+        text
+    };
     let text = if memory { text + MEMORY_PROMPT } else { text };
     if home { text + HOME_PROMPT } else { text }
 }
@@ -143,12 +150,12 @@ fn write_config(
                 "claude --settings {} --mcp-config {} --append-system-prompt '{}'",
                 q(&settings),
                 q(&mcp),
-                prompt(id, name, home, memory.is_some()).replace('\'', "")
+                prompt(id, name, kind, home, memory.is_some()).replace('\'', "")
             ))
         }
         _ => {
             let notes = dir.join("instructions.md");
-            fs::write(&notes, prompt(id, name, home, memory.is_some())).ok()?;
+            fs::write(&notes, prompt(id, name, kind, home, memory.is_some())).ok()?;
             // Mail goes through a plugin: it hands messages to the live session
             // at a step boundary (or interrupts) instead of typing them.
             let plugin = dir.join("mail-plugin");
