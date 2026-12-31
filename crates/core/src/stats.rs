@@ -121,52 +121,52 @@ fn parse_status(text: &str, at: u64) -> Option<ClaudeStatus> {
     })
 }
 
-/// opencode Go plan limits. Asked of opencode itself first (it holds the key
-/// and refreshes logins): `opencode api --standalone GET
-/// /api/experimental/usage/limits`; opencode builds without that command
-/// get the same request made here (`go_usage_direct`). Takes a couple of
-/// seconds. `Err` says why there are none, for the user: an expired key, no Go
-/// plan, opencode missing.
+/// The usage endpoint OpenCode documents for Go, Go Plus and Go Teams
+/// (opencode.ai/docs/go): `Authorization: Bearer <the key used for Go>`.
+const GO_USAGE_URL: &str = "https://opencode.ai/inference/go/v1/usage";
+
+/// opencode Go plan limits: the documented usage endpoint with the Go key from
+/// opencode's saved login, which works whatever opencode version is installed.
+/// Without a key there (an OAuth Console login), opencode is asked instead
+/// (`opencode api GET /api/experimental/usage/limits`, which also carries
+/// Console budgets). Takes a second or two. `Err` says why there are none, for
+/// the user: an expired key, no Go plan, not signed in.
 pub fn opencode_go_limits() -> Result<Vec<Limit>, String> {
-    let out = std::process::Command::new("timeout")
-        .args(["30", "opencode", "api", "--standalone", "GET"])
-        .arg("/api/experimental/usage/limits")
-        .current_dir(std::env::temp_dir())
-        .stdin(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .output();
-    let Ok(out) = out else {
-        return go_usage_direct();
-    };
-    let text = String::from_utf8_lossy(&out.stdout);
-    if out.status.success() {
-        return parse_go_limits(&text).ok_or_else(|| "this opencode account has no Go plan".into());
+    let keys = go_keys();
+    let mut last = Err("opencode is not signed in to OpenCode Go".to_string());
+    for key in &keys {
+        last = go_usage(key);
+        if last.is_ok() {
+            return last;
+        }
     }
-    // opencode's own JSON error is the answer; anything else means this
-    // opencode has no `api` command.
-    if text.trim_start().starts_with('{') {
-        Err(go_limits_error(&text))
-    } else {
-        go_usage_direct()
+    match go_limits_from_opencode() {
+        Some(Ok(limits)) => Ok(limits),
+        Some(Err(error)) if keys.is_empty() => Err(error),
+        _ => last,
     }
 }
 
-/// The request opencode's `usage/limits` makes, from its saved login.
-fn go_usage_direct() -> Result<Vec<Limit>, String> {
-    let auth = opencode_auth().ok_or("opencode is not signed in")?;
-    let entry = ["opencode-go", "opencode"]
+/// API keys opencode saved for OpenCode, the Go provider's first.
+fn go_keys() -> Vec<String> {
+    let Some(auth) = opencode_auth() else {
+        return Vec::new();
+    };
+    let mut keys: Vec<String> = ["opencode-go", "opencode"]
         .iter()
-        .find_map(|name| auth.get(*name))
-        .ok_or("opencode is not signed in to OpenCode")?;
-    let token = match entry["type"].as_str() {
-        Some("oauth") => entry["access"].as_str(),
-        _ => entry["key"].as_str(),
-    }
-    .ok_or("opencode's saved login has no key")?;
+        .filter_map(|name| auth.get(*name))
+        .filter(|entry| entry["type"] == "api")
+        .filter_map(|entry| entry["key"].as_str().map(str::to_string))
+        .collect();
+    keys.dedup();
+    keys
+}
+
+/// One key's answer from `GO_USAGE_URL`.
+fn go_usage(key: &str) -> Result<Vec<Limit>, String> {
     // The key goes in on stdin, not argv, where any local user could read it.
     let mut curl = std::process::Command::new("curl")
-        .args(["-sS", "-m", "20", "-K", "-", "-w", "\n%{http_code}"])
-        .arg("https://opencode.ai/zen/go/v1/usage")
+        .args(["-sS", "-m", "20", "-K", "-", "-w", "\n%{http_code}", GO_USAGE_URL])
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null())
@@ -174,18 +174,37 @@ fn go_usage_direct() -> Result<Vec<Limit>, String> {
         .map_err(|_| "curl is not installed".to_string())?;
     if let Some(mut stdin) = curl.stdin.take() {
         use std::io::Write;
-        let _ = writeln!(stdin, "header = \"Authorization: Bearer {token}\"");
+        let _ = writeln!(stdin, "header = \"Authorization: Bearer {key}\"");
     }
     let out = curl.wait_with_output().map_err(|e| e.to_string())?;
     let text = String::from_utf8_lossy(&out.stdout);
     let (body, code) = text.rsplit_once('\n').unwrap_or(("", text.as_ref()));
     match code.trim() {
-        "200" => parse_go_usage(body).ok_or_else(|| "opencode's usage answer was not understood".into()),
+        "200" => parse_go_usage(body).ok_or_else(|| "OpenCode's usage answer was not understood".into()),
         "401" => Err(go_limits_error("{\"message\":\"401\"}")),
-        "403" => Err("this opencode account has no Go plan".into()),
+        "403" | "404" => Err("this OpenCode key has no Go plan".into()),
         "000" | "" => Err("could not reach opencode.ai".into()),
         other => Err(format!("opencode.ai answered HTTP {other}")),
     }
+}
+
+/// `None` when opencode has no `api` command (or is missing), or its answer
+/// holds nothing.
+fn go_limits_from_opencode() -> Option<Result<Vec<Limit>, String>> {
+    let out = std::process::Command::new("timeout")
+        .args(["30", "opencode", "api", "--standalone", "GET"])
+        .arg("/api/experimental/usage/limits")
+        .current_dir(std::env::temp_dir())
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    if out.status.success() {
+        return parse_go_limits(&text).map(Ok);
+    }
+    // opencode's own JSON error is an answer; anything else is a missing command.
+    text.trim_start().starts_with('{').then(|| Err(go_limits_error(&text)))
 }
 
 /// opencode's saved logins (`auth.json`), keyed by provider.
@@ -198,11 +217,13 @@ fn opencode_auth() -> Option<serde_json::Map<String, Value>> {
     serde_json::from_str::<Value>(&text).ok()?.as_object().cloned()
 }
 
-/// `{usage: {rolling, weekly, monthly}}`, each `{percent, resetsAt}` with
-/// `resetsAt` an ISO time or epoch milliseconds.
+/// `{rolling, weekly, monthly}` (or under `usage`), each `{status, percent,
+/// resetsAt}` with `resetsAt` ISO 8601 (or epoch milliseconds).
 fn parse_go_usage(text: &str) -> Option<Vec<Limit>> {
     let value: Value = serde_json::from_str(text).ok()?;
-    let usage = value["usage"].as_object()?;
+    // Documented: the meters at the top level; opencode's own client reads
+    // them under `usage`.
+    let usage = value["usage"].as_object().or(value.as_object())?;
     let limits: Vec<Limit> = [("5h session", "rolling"), ("week", "weekly"), ("month", "monthly")]
         .into_iter()
         .filter_map(|(label, key)| {
@@ -263,15 +284,15 @@ pub fn opencode_go_signed_in() -> bool {
 
 fn parse_go_limits(text: &str) -> Option<Vec<Limit>> {
     let value: Value = serde_json::from_str(text).ok()?;
-    let go = value["data"]["go"].as_object()?;
-    let limits: Vec<Limit> = [
+    let data = &value["data"];
+    let mut limits: Vec<Limit> = [
         ("5h session", "rolling"),
         ("week", "weekly"),
         ("month", "monthly"),
     ]
     .into_iter()
     .filter_map(|(label, key)| {
-        let limit = go.get(key)?;
+        let limit = data["go"].get(key)?;
         Some(Limit {
             label,
             used_percent: limit["percent"].as_f64()?,
@@ -279,6 +300,20 @@ fn parse_go_limits(text: &str) -> Option<Vec<Limit>> {
         })
     })
     .collect();
+    // Console budgets: dollars spent of a limit per period.
+    limits.extend(data["budgets"].as_array().into_iter().flatten().filter_map(|budget| {
+        let limit = budget["limit"].as_f64().filter(|l| *l > 0.)?;
+        Some(Limit {
+            label: match budget["per"].as_str() {
+                Some("day") => "budget, day",
+                Some("week") => "budget, week",
+                Some("month") => "budget, month",
+                _ => "budget",
+            },
+            used_percent: (budget["spent"].as_f64()? / limit * 100.).min(100.),
+            resets_at: budget["resetsAt"].as_u64().map(|ms| ms / 1000),
+        })
+    }));
     (!limits.is_empty()).then_some(limits)
 }
 
@@ -1115,6 +1150,11 @@ mod tests {
         assert_eq!(limits[0].resets_at, Some(1_795_024_623));
         assert_eq!((limits[2].label, limits[2].used_percent), ("month", 4.));
         assert_eq!(parse_go_limits(r#"{"data":{"go":null}}"#), None);
+        assert_eq!(parse_go_limits("null"), None);
+        let budgets = r#"{"data":{"workspace":{"id":"wrk_1"},"budgets":[{"limit":20,"spent":5,"per":"month","resetsAt":1796897924000}]}}"#;
+        let limits = parse_go_limits(budgets).unwrap();
+        assert_eq!((limits[0].label, limits[0].used_percent), ("budget, month", 25.));
+        assert_eq!(limits[0].resets_at, Some(1_796_897_924));
     }
 
     #[test]
@@ -1129,6 +1169,11 @@ mod tests {
         assert_eq!(iso_seconds("1970-01-01T00:00:00Z"), Some(0));
         assert_eq!(iso_seconds("2000-03-01T00:00:00Z"), Some(951_868_800));
         assert_eq!(parse_go_usage(r#"{"usage":{}}"#), None);
+        // The documented shape (opencode.ai/docs/go): meters at the top level.
+        let documented = r#"{"rolling":{"status":"ok","percent":7,"resetsAt":"2026-12-31T14:00:00Z"},"weekly":{"status":"rate-limited","percent":100,"resetsAt":"2027-01-04T00:00:00Z"},"monthly":{"status":"ok","percent":61,"resetsAt":"2027-01-15T00:00:00Z"}}"#;
+        let limits = parse_go_usage(documented).unwrap();
+        assert_eq!(limits.iter().map(|l| l.used_percent).collect::<Vec<_>>(), [7., 100., 61.]);
+        assert_eq!(limits[1].resets_at, Some(1_799_020_800));
     }
 
     #[test]
