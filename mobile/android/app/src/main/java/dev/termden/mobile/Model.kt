@@ -153,6 +153,14 @@ class AppModel(private val app: Termden) {
     var error by mutableStateOf("")
     /** The push loops' error: cleared once they get through again. */
     var loopError by mutableStateOf("")
+    // Set while the PC runs an older termden than this app: newer features
+    // would fail one by one, so say it once, up front.
+    var pcOutdated by mutableStateOf("")
+    // The PC answers `pc-update` from the release that added `pc-version`
+    // on, so a known version means the phone can update it.
+    var pcCanUpdate by mutableStateOf(false)
+    // Progress of an update started from here; empty when none runs.
+    var pcUpdate by mutableStateOf("")
     var muted by mutableStateOf(setOf<Long>())
     /** The home screen's workspace chip: null for All, AWAY for put away. */
     var homeFilter by mutableStateOf<Long?>(null)
@@ -231,9 +239,82 @@ class AppModel(private val app: Termden) {
     suspend fun call(line: String): String = try {
         io { phone.call(line) }.also { linkDown = false }
     } catch (e: PhoneException) {
-        val message = e.message ?: "failed"
+        // A PC without this verb in its phone allowlist runs an older termden.
+        val message = (e.message ?: "failed").let {
+            if (it.contains("is not available from a phone")) "termden on this PC is too old for this: update it to the newest version" else it
+        }
         if (LINK_LOST.containsMatchIn(message)) linkDown = true
         throw Failure(message, LINK_LOST.containsMatchIn(message))
+    }
+
+    /** Updates termden on the PC to the latest release and restarts it there
+     *  (agents keep running), following along until it answers again. */
+    fun updatePc() {
+        if (pcUpdate.isNotEmpty()) return
+        pcUpdate = "Asking the PC to update..."
+        scope.launch {
+            try {
+                call("pc-update")
+            } catch (e: Failure) {
+                pcUpdate = ""
+                if (!e.linkLost) error = e.message ?: ""
+                return@launch
+            }
+            var restarting = false
+            // About ten minutes: the download alone may take a few.
+            repeat(300) {
+                delay(2000)
+                val status = try {
+                    call("pc-update-status").trim()
+                } catch (e: Failure) {
+                    // The window and the phone link drop for a moment while
+                    // the PC restarts.
+                    if (restarting || e.linkLost || e.message?.contains("window is not open") == true) return@repeat
+                    pcUpdate = ""
+                    error = e.message ?: ""
+                    return@launch
+                }
+                val words = status.split(' ', limit = 3)
+                when (words[0]) {
+                    "checking" -> pcUpdate = "Looking for the latest release..."
+                    "downloading" -> pcUpdate = "Downloading ${words.getOrElse(1) { "" }}: ${words.getOrElse(2) { "0" }}%"
+                    "installed" -> {
+                        restarting = true
+                        pcUpdate = "Installed ${words.getOrElse(1) { "" }}, restarting termden on the PC..."
+                    }
+                    "failed" -> {
+                        pcUpdate = ""
+                        error = "The PC's update failed: ${words.getOrElse(2) { "unknown error" }}"
+                        return@launch
+                    }
+                    "unreachable" -> {
+                        pcUpdate = ""
+                        error = "The PC could not reach GitHub to download the update"
+                        return@launch
+                    }
+                    // A restarted window has no update on offer: done.
+                    "up-to-date" -> {
+                        pcUpdate = ""
+                        checkPcVersion()
+                        return@launch
+                    }
+                }
+            }
+            pcUpdate = ""
+            error = "The PC's update did not finish; check termden on the PC"
+        }
+    }
+
+    /** `a` is an older release than `b`; an empty `a` is older than anything. */
+    private fun olderThan(a: String, b: String): Boolean {
+        fun parts(v: String) = v.split('.').map { it.takeWhile(Char::isDigit).toIntOrNull() ?: 0 }
+        if (a.isEmpty()) return true
+        val (x, y) = parts(a) to parts(b)
+        for (i in 0 until maxOf(x.size, y.size)) {
+            val d = x.getOrElse(i) { 0 } - y.getOrElse(i) { 0 }
+            if (d != 0) return d < 0
+        }
+        return false
     }
 
     class Failure(message: String, val linkLost: Boolean) : Exception(message)
@@ -264,6 +345,24 @@ class AppModel(private val app: Termden) {
         if (!visible || screen == Screen.Pair || screen == Screen.Loading) return
         stateLoop()
         tile?.let { chatLoop(it) }
+        checkPcVersion()
+    }
+
+    /** Asked each time the app comes up, so updating the PC clears it. */
+    private fun checkPcVersion() {
+        scope.launch {
+            val pc = try {
+                call("pc-version").trim()
+            } catch (e: Failure) {
+                if (e.linkLost) return@launch
+                "" // Older than the verb itself.
+            }
+            val app = BuildConfig.VERSION_NAME
+            pcCanUpdate = pc.isNotEmpty()
+            pcOutdated = if (olderThan(pc, app)) {
+                "termden on this PC is ${if (pc.isEmpty()) "older than v$app" else "v$pc"}: update it to v$app or newer for everything this app does"
+            } else ""
+        }
     }
 
     private fun stopLoops() {
@@ -289,6 +388,8 @@ class AppModel(private val app: Termden) {
                     active = a
                     workspaces = ws
                     stateLoaded = true
+                    // Closed on the PC: its chat would only answer "unknown harness".
+                    tile?.let { t -> if (harness(t) == null) { goHome(); chatCache.remove(t) } }
                     if (tile != null && harness(tile)?.status != before) refreshPrompt()
                     checkUpdate()
                 } catch (e: Failure) {

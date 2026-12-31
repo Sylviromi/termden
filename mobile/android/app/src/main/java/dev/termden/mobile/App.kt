@@ -29,6 +29,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -110,12 +111,18 @@ fun Bar(content: @Composable () -> Unit) {
 fun ErrorBanner(model: AppModel) {
     val p = LocalPalette.current
     val error = model.error.ifEmpty { model.loopError }
-    if (error.isNotEmpty()) {
-        Text(
-            error,
-            Modifier.fillMaxWidth().background(p.mantle).padding(horizontal = 16.dp, vertical = 8.dp),
-            color = p.red, fontSize = 13.sp,
-        )
+    // An error wins; the outdated-PC notice is standing advice, not a failure.
+    val text = error.ifEmpty { model.pcUpdate.ifEmpty { model.pcOutdated } }
+    if (text.isNotEmpty()) {
+        Row(
+            Modifier.fillMaxWidth().background(p.mantle).padding(start = 16.dp, end = 8.dp, top = 4.dp, bottom = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(text, Modifier.weight(1f).padding(vertical = 4.dp), color = if (error.isNotEmpty()) p.red else p.yellow, fontSize = 13.sp)
+            if (error.isEmpty() && model.pcUpdate.isEmpty() && model.pcCanUpdate) {
+                TextButton(onClick = { model.updatePc() }) { Text("Update PC") }
+            }
+        }
     }
 }
 
