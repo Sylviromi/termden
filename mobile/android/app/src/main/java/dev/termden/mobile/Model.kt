@@ -378,14 +378,16 @@ class AppModel(private val app: Termden) {
             }
             val app = BuildConfig.VERSION_NAME
             pcCanUpdate = pc.isNotEmpty()
-            pcOutdated = if (olderThan(pc, app)) {
-                "termden on this PC is ${if (pc.isEmpty()) "older than v$app" else "v$pc"}: update it to v$app or newer for everything this app does"
-            } else ""
-            // A release newer than this app is only known to the PC's own
-            // update check (the window must be open to answer).
-            if (pcCanUpdate && pcOutdated.isEmpty() && pcUpdate.isEmpty()) {
-                val status = try { call("pc-update-status").trim() } catch (_: Failure) { "" }
-                if (status.startsWith("offered ")) pcOutdated = "termden ${status.removePrefix("offered ")} is out for this PC (it runs v$pc)"
+            // The release on offer is only known to the PC's own update check
+            // (the window must be open to answer); it may be newer than this app.
+            val offered = if (pcCanUpdate && pcUpdate.isEmpty()) {
+                (try { call("pc-update-status").trim() } catch (_: Failure) { "" }).takeIf { it.startsWith("offered ") }?.removePrefix("offered ")
+            } else null
+            pcOutdated = when {
+                offered != null -> "v$pc to $offered"
+                pc.isEmpty() -> "Needs v$app, update it on the PC"
+                olderThan(pc, app) -> "v$pc to v$app"
+                else -> ""
             }
         }
     }

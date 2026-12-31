@@ -1,6 +1,9 @@
+@file:OptIn(ExperimentalMaterial3ExpressiveApi::class)
+
 package dev.termden.mobile
 
-import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.LinearWavyProgressIndicator
 import android.graphics.Color as AndroidColor
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -116,18 +119,14 @@ fun ErrorBanner(model: AppModel) {
         PcUpdateCard(model)
         return
     }
-    // An error wins; the outdated-PC notice is standing advice, not a failure.
-    val text = error.ifEmpty { model.pcOutdated }
-    if (text.isNotEmpty()) {
-        Row(
-            Modifier.fillMaxWidth().background(p.mantle).padding(start = 16.dp, end = 8.dp, top = 4.dp, bottom = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(text, Modifier.weight(1f).padding(vertical = 4.dp), color = if (error.isNotEmpty()) p.red else p.yellow, fontSize = 13.sp)
-            if (error.isEmpty() && model.pcCanUpdate) {
-                TextButton(onClick = { model.updatePc() }) { Text("Update PC") }
-            }
-        }
+    // An error wins; the PC update is standing advice, not a failure.
+    if (error.isNotEmpty()) {
+        Text(error, Modifier.fillMaxWidth().background(p.mantle).padding(horizontal = 16.dp, vertical = 8.dp), color = p.red, fontSize = 13.sp)
+    } else if (model.pcOutdated.isNotEmpty()) {
+        UpdateRow(
+            "PC update ready", model.pcOutdated, Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+            if (model.pcCanUpdate) ({ model.updatePc() }) else null,
+        )
     }
 }
 
@@ -217,10 +216,10 @@ private fun PcUpdateCard(model: AppModel) {
             Text(model.pcUpdate, Modifier.weight(1f), color = p.subtext, fontSize = 13.sp)
             model.pcUpdateProgress?.let { Text("${(it * 100).toInt()}%", color = p.subtext, fontSize = 13.sp) }
         }
-        val bar = Modifier.padding(top = 12.dp).fillMaxWidth().height(6.dp).clip(CircleShape)
+        val bar = Modifier.padding(top = 12.dp).fillMaxWidth()
         val progress = model.pcUpdateProgress
-        if (progress != null) LinearProgressIndicator({ progress }, bar, color = p.blue, trackColor = p.surface0, gapSize = 0.dp, drawStopIndicator = {})
-        else LinearProgressIndicator(bar, color = p.blue, trackColor = p.surface0, gapSize = 0.dp)
+        if (progress != null) LinearWavyProgressIndicator({ progress }, bar, color = p.blue, trackColor = p.surface0)
+        else LinearWavyProgressIndicator(bar, color = p.blue, trackColor = p.surface0)
         Text("Your agents keep running.", Modifier.padding(top = 10.dp), color = p.overlay, fontSize = 12.sp)
     }
 }

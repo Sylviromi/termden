@@ -1,3 +1,5 @@
+@file:OptIn(ExperimentalMaterial3ExpressiveApi::class)
+
 package dev.termden.mobile
 
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -46,7 +48,8 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.LinearWavyProgressIndicator
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
@@ -308,21 +311,28 @@ private fun SectionLabel(text: String, count: Int, color: Color = LocalPalette.c
 
 @Composable
 private fun UpdateCard(model: AppModel) {
+    UpdateRow("Update ready", "Build ${model.updateBuild}", Modifier.padding(top = 4.dp)) { model.updateOpen = true }
+}
+
+/** A ready update, of the app or the PC: what it is, and an Update pill;
+ *  without `onUpdate` it can only be updated on the PC itself. */
+@Composable
+fun UpdateRow(title: String, sub: String, modifier: Modifier = Modifier, onUpdate: (() -> Unit)?) {
     val p = LocalPalette.current
-    val note = model.updateNotes.lines().map { it.trim().removePrefix("- ").removePrefix("* ") }.firstOrNull { it.isNotEmpty() }
     Row(
-        Modifier.fillMaxWidth().padding(top = 4.dp).clip(RoundedCornerShape(16.dp)).background(p.green.copy(alpha = 0.08f))
-            .border(1.dp, p.green.copy(alpha = 0.25f), RoundedCornerShape(16.dp)).clickable { model.updateOpen = true }
+        modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(p.green.copy(alpha = 0.08f))
+            .border(1.dp, p.green.copy(alpha = 0.25f), RoundedCornerShape(16.dp))
+            .then(if (onUpdate != null) Modifier.clickable(onClick = onUpdate) else Modifier)
             .padding(start = 14.dp, end = 10.dp, top = 10.dp, bottom = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Icon(Glyphs.Download, null, tint = p.green)
         Column(Modifier.weight(1f)) {
-            Text("Update ready", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-            Text(note ?: "Build ${model.updateBuild}", color = p.subtext, fontSize = 12.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(title, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+            Text(sub, color = p.subtext, fontSize = 12.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
-        Pill("Update", p.green) { model.updateOpen = true }
+        if (onUpdate != null) Pill("Update", p.green, onUpdate)
     }
 }
 
@@ -510,9 +520,9 @@ fun UpdateSheet(model: AppModel, onDismiss: () -> Unit) {
         }
         if (model.updating) {
             val fraction = if (model.updateTotal > 0UL) model.updateRead.toFloat() / model.updateTotal.toFloat() else 0f
-            LinearProgressIndicator(
+            LinearWavyProgressIndicator(
                 progress = { fraction },
-                modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(4.dp)),
+                modifier = Modifier.fillMaxWidth(),
                 color = p.green, trackColor = p.surface0,
             )
             val mb = { n: ULong -> "%.1f".format(n.toDouble() / (1024 * 1024)) }
