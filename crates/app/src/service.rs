@@ -54,8 +54,8 @@ fn systemctl(args: &[&str]) -> Result<(), String> {
 }
 
 /// Install and enable the unit for this binary; it starts from the next login
-/// (the window's daemon serves until then). The reply says what happened.
-pub fn enable() -> Result<String, String> {
+/// (the window's daemon serves until then). `Some`: a caveat worth showing.
+pub fn enable() -> Result<Option<String>, String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let path = unit_path().ok_or("no home directory")?;
     std::fs::create_dir_all(path.parent().ok_or("bad unit path")?).map_err(|e| e.to_string())?;
@@ -67,16 +67,14 @@ pub fn enable() -> Result<String, String> {
         .args(["enable-linger", &user])
         .status()
         .is_ok_and(|s| s.success());
-    Ok(if linger {
-        "On: termden runs from boot, window or not".into()
-    } else {
-        "On from login; starting at boot needs `loginctl enable-linger`".into()
-    })
+    Ok((!linger).then(|| {
+        "It starts when you log in, not at boot: lingering is off (`loginctl enable-linger`)".into()
+    }))
 }
 
 /// Disable and remove the unit. The running daemon stays (the window uses it);
 /// lingering is left as it was, other services may rely on it.
-pub fn disable() -> Result<String, String> {
+pub fn disable() -> Result<(), String> {
     if installed() {
         let _ = systemctl(&["disable", UNIT]);
         if let Some(path) = unit_path() {
@@ -84,7 +82,7 @@ pub fn disable() -> Result<String, String> {
         }
         systemctl(&["daemon-reload"])?;
     }
-    Ok("Off: termden runs while its window is open".into())
+    Ok(())
 }
 
 #[cfg(test)]

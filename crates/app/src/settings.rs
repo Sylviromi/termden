@@ -570,62 +570,81 @@ fn update_row(app: &TermdenApp, cx: &mut Context<TermdenApp>) -> AnyElement {
         .into_any_element()
 }
 
-/// The background service (see `service`): agents and the phone server from
-/// login or boot on, without the window.
+/// The background service (see `service`): agents and the phone connection
+/// from boot on, without the window. Off / On, like the other choices.
 fn service_row(app: &TermdenApp, cx: &mut Context<TermdenApp>) -> AnyElement {
     let theme = &app.theme;
     let on = crate::service::installed();
+    let choice = |index: usize, label: &'static str, enable: bool| {
+        let selected = on == enable;
+        div()
+            .id(("service-choice", index))
+            .px(px(10.))
+            .h(px(26.))
+            .flex()
+            .items_center()
+            .rounded(px(7.))
+            .border_1()
+            .border_color(if selected { theme.accent(0) } else { theme.text.opacity(0.10) })
+            .bg(if selected { theme.accent(0).opacity(0.14) } else { theme.text.opacity(0.0) })
+            .text_size(theme.ui(10.5))
+            .text_color(if selected { theme.text } else { theme.subtext })
+            .cursor_pointer()
+            .hover(|style| style.bg(theme.surface0))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if crate::service::installed() == enable {
+                    return;
+                }
+                this.service_note = None;
+                cx.notify();
+                // loginctl may wait on a polkit prompt: off the UI thread.
+                cx.spawn(async move |this, cx| {
+                    let result = cx
+                        .background_executor()
+                        .spawn(async move {
+                            if enable {
+                                crate::service::enable()
+                            } else {
+                                crate::service::disable().map(|()| None)
+                            }
+                        })
+                        .await;
+                    let _ = this.update(cx, |this, cx| {
+                        this.service_note = match result {
+                            Ok(caveat) => caveat,
+                            Err(e) => Some(format!("Could not change it: {e}")),
+                        };
+                        cx.notify();
+                    });
+                })
+                .detach();
+            }))
+            .child(label)
+    };
     div()
         .flex()
         .flex_col()
-        .gap(px(8.))
+        .gap(px(6.))
         .child(
-            row("Run in the background", theme).child(
+            row("Start with the PC", theme).child(
                 div()
-                    .id("toggle-service")
-                    .px(px(10.))
-                    .h(px(26.))
                     .flex()
                     .flex_none()
-                    .items_center()
-                    .rounded(px(7.))
-                    .border_1()
-                    .border_color(theme.text.opacity(0.10))
-                    .text_size(theme.ui(10.5))
-                    .text_color(theme.subtext)
-                    .cursor_pointer()
-                    .hover(|style| style.bg(theme.surface0))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.service_note = Some("Working...".into());
-                        cx.notify();
-                        // loginctl may wait on a polkit prompt: off the UI thread.
-                        cx.spawn(async move |this, cx| {
-                            let result = cx
-                                .background_executor()
-                                .spawn(async move {
-                                    if on {
-                                        crate::service::disable()
-                                    } else {
-                                        crate::service::enable()
-                                    }
-                                })
-                                .await;
-                            let _ = this.update(cx, |this, cx| {
-                                this.service_note =
-                                    Some(result.unwrap_or_else(|e| format!("Failed: {e}")));
-                                cx.notify();
-                            });
-                        })
-                        .detach();
-                    }))
-                    .child(if on { "Turn off" } else { "Turn on" }),
+                    .gap(px(6.))
+                    .child(choice(0, "Off", false))
+                    .child(choice(1, "On", true)),
             ),
         )
-        // Only what the last press did (boot or login only, or an error).
+        .child(
+            div()
+                .text_size(theme.ui(10.))
+                .text_color(theme.overlay)
+                .child("Your agents and the phone keep working while this window is closed."),
+        )
         .children(app.service_note.clone().map(|note| {
             div()
                 .text_size(theme.ui(10.))
-                .text_color(theme.subtext)
+                .text_color(theme.yellow)
                 .child(note)
         }))
         .into_any_element()
