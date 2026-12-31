@@ -381,6 +381,12 @@ class AppModel(private val app: Termden) {
             pcOutdated = if (olderThan(pc, app)) {
                 "termden on this PC is ${if (pc.isEmpty()) "older than v$app" else "v$pc"}: update it to v$app or newer for everything this app does"
             } else ""
+            // A release newer than this app is only known to the PC's own
+            // update check (the window must be open to answer).
+            if (pcCanUpdate && pcOutdated.isEmpty() && pcUpdate.isEmpty()) {
+                val status = try { call("pc-update-status").trim() } catch (_: Failure) { "" }
+                if (status.startsWith("offered ")) pcOutdated = "termden ${status.removePrefix("offered ")} is out for this PC (it runs v$pc)"
+            }
         }
     }
 
@@ -584,7 +590,14 @@ class AppModel(private val app: Termden) {
         if (resultImages.containsKey(key) || !resultFetching.add(key)) return
         scope.launch {
             try {
-                val bytes = Base64.decode(call("result-file $id $index preview"), Base64.DEFAULT)
+                val reply = try {
+                    call("result-file $id $index preview")
+                } catch (e: Failure) {
+                    // PCs before v0.13.3 only send the full file.
+                    if (e.message?.startsWith("unknown command") != true) throw e
+                    call("result-file $id $index")
+                }
+                val bytes = Base64.decode(reply, Base64.DEFAULT)
                 val bitmap = io { BitmapFactory.decodeByteArray(bytes, 0, bytes.size) }
                 if (bitmap != null) resultImages[key] = bitmap.asImageBitmap() else resultGone[key] = "not an image the phone can show"
             } catch (e: Exception) {
