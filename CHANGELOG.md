@@ -5,6 +5,14 @@ publishes the section for a tag as its release notes, and the in-app update
 popup shows it: write a `## vX.Y.Z` section before tagging (CI refuses tags
 without one). Keep it to what users notice, one line each.
 
+## v0.13.1
+
+- Phone: update termden on the PC from the phone; it installs the latest release and restarts there, and your agents keep running
+- Phone: says when the PC runs an older termden than the app, instead of failing one feature at a time
+- Phone: leaves the chat of an agent that was closed on the PC, instead of showing "unknown harness"
+- Phone: a result file deleted from the PC says so, instead of a raw file error
+- opencode agents no longer take termden's instructions to mean they are Claude
+
 ## v0.13.0
 
 - Phone: a redesigned app with workspace chips, a Needs you list, a question card you can type into, and all 51 PC themes
