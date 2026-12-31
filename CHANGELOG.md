@@ -5,6 +5,16 @@ publishes the section for a tag as its release notes, and the in-app update
 popup shows it: write a `## vX.Y.Z` section before tagging (CI refuses tags
 without one). Keep it to what users notice, one line each.
 
+## v0.13.3
+
+- Phone: share links work from any PC; they no longer need ssh access to the share server (sets up to 90 MiB)
+- Phone: result images load as small previews, so opening results no longer drops the connection and shows "Reconnecting"
+- Phone: every result file has a download button that saves it to Downloads; Open is only for files that aren't images, and Share sends a link to the whole set
+- Results are kept for a week; sets whose files are all gone are dropped (the files themselves are never touched)
+- Phone: updating the PC shows a progress card and says termden is restarting instead of "Reconnecting"
+- Settings: the background service reads Start with the PC, Off or On, says what each does, and stays on screen when you press it
+- opencode Go limits are read from opencode's documented endpoint with your Go key
+
 ## v0.13.2
 
 - Run termden in the background: Settings can install a service that keeps your agents and the phone connection going from boot, with the window closed
