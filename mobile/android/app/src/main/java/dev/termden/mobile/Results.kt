@@ -2,8 +2,11 @@ package dev.termden.mobile
 
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
+import android.os.Build
+import android.provider.MediaStore
 import android.webkit.MimeTypeMap
 import androidx.core.content.FileProvider
 import java.io.File
@@ -50,7 +53,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /** Every result set agents showed, newest first. */
 @Composable
@@ -94,7 +99,8 @@ private fun ResultCard(model: AppModel, set: ResultSet) {
     }
 }
 
-/** One set: its files, images shown full width, and Share. */
+/** One set: its files, images shown full width, each to download, and Share
+ *  for a link to the whole set. */
 @Composable
 fun ResultScreen(model: AppModel, id: Long) {
     val p = LocalPalette.current
@@ -131,15 +137,18 @@ fun ResultScreen(model: AppModel, id: Long) {
                             if (gone != null) Text("Can't show it: $gone", Modifier.padding(16.dp), color = p.overlay, fontSize = 13.sp) else LoadingScreen(Modifier)
                         }
                     }
-                    Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
-                        Text(item.caption.ifEmpty { item.name }, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-                        if (item.description.isNotBlank()) Text(item.description, color = p.subtext, fontSize = 13.sp)
-                        if (item.kind != "image") Text(item.name, color = p.overlay, fontSize = 12.sp, fontFamily = FontFamily.Monospace)
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            for (send in listOf(false, true)) TextButton(onClick = {
-                                scope.launch { model.resultFile(context, set.id, i, item.name)?.let { handOff(context, it, send) } }
-                            }) { Text(if (send) "Share" else "Open") }
+                    Row(Modifier.padding(start = 14.dp, end = 4.dp, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f).padding(vertical = 4.dp)) {
+                            Text(item.caption.ifEmpty { item.name }, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                            if (item.description.isNotBlank()) Text(item.description, color = p.subtext, fontSize = 13.sp)
+                            if (item.kind != "image") Text(item.name, color = p.overlay, fontSize = 12.sp, fontFamily = FontFamily.Monospace)
                         }
+                        if (item.kind != "image") TextButton(onClick = {
+                            scope.launch { model.resultFile(context, set.id, i, item.name)?.let { handOff(context, it, send = false) } }
+                        }) { Text("Open") }
+                        IconButton(onClick = {
+                            scope.launch { model.resultFile(context, set.id, i, item.name)?.let { download(context, it) } }
+                        }) { Icon(Glyphs.Download, "Download ${item.name}", tint = p.subtext) }
                     }
                 }
             }
@@ -162,6 +171,25 @@ private fun handOff(context: Context, file: File, send: Boolean) {
     } catch (_: android.content.ActivityNotFoundException) {
         android.widget.Toast.makeText(context, "No app here opens ${file.name}", android.widget.Toast.LENGTH_SHORT).show()
     }
+}
+
+/** Saves `file` to the phone's Downloads; Android before 10 has no
+ *  MediaStore Downloads, so there it goes to the share sheet instead. */
+private suspend fun download(context: Context, file: File) {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return handOff(context, file, send = true)
+    val type = MimeTypeMap.getSingleton().getMimeTypeFromExtension(file.extension.lowercase()) ?: "application/octet-stream"
+    val saved = withContext(Dispatchers.IO) {
+        runCatching {
+            val values = ContentValues().apply {
+                put(MediaStore.Downloads.DISPLAY_NAME, file.name)
+                put(MediaStore.Downloads.MIME_TYPE, type)
+            }
+            val uri = context.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)!!
+            context.contentResolver.openOutputStream(uri)!!.use { out -> file.inputStream().use { it.copyTo(out) } }
+        }.isSuccess
+    }
+    val text = if (saved) "Saved ${file.name} to Downloads" else "Could not save ${file.name}"
+    android.widget.Toast.makeText(context, text, android.widget.Toast.LENGTH_SHORT).show()
 }
 
 /** How long the link lives, then the link itself, handed to Android's
