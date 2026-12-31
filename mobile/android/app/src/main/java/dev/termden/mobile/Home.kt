@@ -427,7 +427,7 @@ fun Avatar(h: Harness, size: Int = 36) {
         Box(
             Modifier.fillMaxSize().clip(RoundedCornerShape((size * 0.3).dp)).background(if (h.exited) p.surface0 else color.copy(alpha = 0.14f)),
             contentAlignment = Alignment.Center,
-        ) { Text(if (h.kind.startsWith("opencode")) "O" else "C", color = if (h.exited) p.overlay else color, fontSize = (size * 0.4).sp, fontWeight = FontWeight.Bold) }
+        ) { Text(if (h.opencode) "O" else "C", color = if (h.exited) p.overlay else color, fontSize = (size * 0.4).sp, fontWeight = FontWeight.Bold) }
         Box(Modifier.align(Alignment.BottomEnd).offset(3.dp, 3.dp).size(12.dp).clip(CircleShape).background(p.base).padding(2.5.dp).clip(CircleShape).background(color))
     }
 }
@@ -463,7 +463,10 @@ private fun PutAway(model: AppModel, away: List<Workspace>) {
                             Text(if (ws.agents.isEmpty()) "No agents" else "${ws.agents.size} agents", color = p.subtext, fontSize = 13.sp)
                         }
                         Text("Load", color = p.blue, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
-                        IconButton(onClick = { closing = ws }) { Icon(Icons.Default.Close, "Close ${ws.name} for good", tint = p.subtext) }
+                        // Smaller than an IconButton's 48dp box, which left a wide gap at the row's end.
+                        Box(Modifier.size(32.dp).clip(CircleShape).clickable { closing = ws }, contentAlignment = Alignment.Center) {
+                            Icon(Icons.Default.Close, "Close ${ws.name} for good", Modifier.size(18.dp), tint = p.subtext)
+                        }
                     }
                 }
             }
@@ -609,7 +612,7 @@ fun HarnessMenu(model: AppModel, h: Harness, onDismiss: () -> Unit) {
             Avatar(h, 44)
             Column(Modifier.weight(1f)) {
                 NameLine(h, 17)
-                val kind = if (h.kind.startsWith("opencode")) "opencode" else "Claude"
+                val kind = if (h.opencode) "opencode" else "Claude"
                 val state = if (h.exited) "exited" else h.status
                 Text(listOfNotNull("$kind${ws?.let { " in ${it.name}" } ?: ""}", state, model.contextPercent?.takeIf { model.tile == h.id }?.let { "$it% context" }).joinToString(", "), color = p.subtext, fontSize = 13.sp)
             }

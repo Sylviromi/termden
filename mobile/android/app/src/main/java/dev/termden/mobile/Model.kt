@@ -34,6 +34,8 @@ data class Harness(
     val live: Boolean,
 ) {
     val exited get() = !live
+    // The PC names kinds in kebab-case (`claude-code`, `open-code`).
+    val opencode get() = kind == "open-code"
 }
 
 data class Workspace(val id: Long, val name: String, val unloaded: Boolean, val agents: List<Harness>)
@@ -53,7 +55,8 @@ data class Choice(val label: String, val lines: List<String>, val typed: Boolean
 data class Prompt(val question: String, val choices: List<Choice>)
 data class ModelOption(val id: String, val label: String, val detail: String?)
 data class Models(val current: String?, val options: List<ModelOption>)
-data class Limit(val label: String, val percent: Int)
+/** One plan window; `note` instead says why a plan has none to show. */
+data class Limit(val label: String, val percent: Int, val resetsAt: Long? = null, val note: String? = null)
 data class ResultItem(val caption: String, val description: String, val name: String, val kind: String)
 /** A result set an agent showed the user (the PC's `results`). */
 data class ResultSet(val id: Long, val from: String, val title: String, val description: String, val time: String, val items: List<ResultItem>)
@@ -683,10 +686,13 @@ class AppModel(private val app: Termden) {
         (0 until plans.length()).flatMap { i ->
             val plan = plans.getJSONObject(i)
             val limits = plan.optJSONArray("limits") ?: JSONArray()
-            (0 until limits.length()).map {
+            val windows = (0 until limits.length()).map {
                 val l = limits.getJSONObject(it)
-                Limit("${plan.optString("name")}, ${l.optString("label")}", Math.round(l.optDouble("used_percent")).toInt())
+                val resets = if (l.isNull("resets_at")) null else l.optLong("resets_at")
+                Limit("${plan.optString("name")}, ${l.optString("label")}", Math.round(l.optDouble("used_percent")).toInt(), resets)
             }
+            val note = if (plan.isNull("note")) "" else plan.optString("note")
+            if (note.isNotEmpty()) windows + Limit(plan.optString("name"), 0, note = note) else windows
         }
     } catch (e: Exception) {
         emptyList()
@@ -726,7 +732,7 @@ class AppModel(private val app: Termden) {
     fun say(text: String, interrupt: Boolean) {
         val id = tile ?: return
         val h = harness(id)
-        val stops = if (interrupt && h?.status == "working") (if (h.kind == "opencode") 2 else 1) else 0
+        val stops = if (interrupt && h?.status == "working") (if (h.opencode) 2 else 1) else 0
         // The agent can't see the phone's files: each is saved on the PC
         // (`upload`) and its path goes in the message for the agent to read.
         val files = attachments.remove(id).orEmpty()
@@ -795,7 +801,7 @@ class AppModel(private val app: Termden) {
     fun interrupt() {
         val h = harness(tile) ?: return
         if (h.status != "working") return
-        val presses = if (h.kind == "opencode") 2 else 1
+        val presses = if (h.opencode) 2 else 1
         scope.launch {
             try {
                 repeat(presses) {

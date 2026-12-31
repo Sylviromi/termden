@@ -86,18 +86,26 @@ fun SettingsScreen(model: AppModel) {
                 Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(p.base)) {
                     limits.forEachIndexed { i, l ->
                         if (i > 0) Box(Modifier.fillMaxWidth().height(1.dp).background(p.surface0.copy(alpha = 0.55f)))
-                        Column(Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
+                        if (l.note != null) Column(Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
+                            Text(l.label, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                            Text(l.note, Modifier.padding(top = 4.dp), color = p.yellow, fontSize = 13.sp)
+                        } else Column(Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
+                            // A window that rolled over since the PC last heard starts empty, as on the PC.
+                            val now = System.currentTimeMillis() / 1000
+                            val past = l.resetsAt != null && l.resetsAt <= now
+                            val percent = if (past) 0 else l.percent
                             Row {
                                 Text(l.label, Modifier.weight(1f), fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Text("${l.percent}%", color = p.subtext, fontSize = 13.sp)
+                                Text("$percent%", color = p.subtext, fontSize = 13.sp)
                             }
+                            l.resetsAt?.let { Text(if (past) "reset" else resetText(it, now), color = p.subtext, fontSize = 12.sp) }
                             Box(Modifier.padding(top = 8.dp).fillMaxWidth().height(6.dp).clip(CircleShape).background(p.surface0)) {
                                 val color = when {
-                                    l.percent >= 90 -> p.red
-                                    l.percent >= 70 -> p.yellow
+                                    percent >= 90 -> p.red
+                                    percent >= 70 -> p.yellow
                                     else -> p.blue
                                 }
-                                Box(Modifier.fillMaxWidth(l.percent.coerceIn(0, 100) / 100f).fillMaxHeight().clip(CircleShape).background(color))
+                                Box(Modifier.fillMaxWidth(percent.coerceIn(0, 100) / 100f).fillMaxHeight().clip(CircleShape).background(color))
                             }
                         }
                     }
@@ -210,4 +218,16 @@ private fun ThemeCard(t: Palette, selected: Boolean, onClick: () -> Unit) {
             Text(t.name, color = if (selected) p.text else p.subtext, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
+}
+
+/** "resets in 2h 10m" within a day, else "resets Mon 14:00", as on the PC. */
+private fun resetText(at: Long, now: Long): String {
+    val left = at - now
+    if (left < 86_400) {
+        val h = left / 3600
+        val m = left % 3600 / 60
+        return "resets in " + if (h > 0) "${h}h ${m}m" else "${maxOf(m, 1)}m"
+    }
+    val time = java.time.Instant.ofEpochSecond(at).atZone(java.time.ZoneId.systemDefault())
+    return "resets " + time.format(java.time.format.DateTimeFormatter.ofPattern("EEE HH:mm"))
 }
