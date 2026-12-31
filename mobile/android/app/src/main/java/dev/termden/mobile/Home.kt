@@ -524,6 +524,8 @@ fun UpdateSheet(model: AppModel, onDismiss: () -> Unit) {
                 progress = { fraction },
                 modifier = Modifier.fillMaxWidth(),
                 color = p.green, trackColor = p.surface0,
+                // The default flattens the wave below 10% and above 95%.
+                amplitude = { 1f },
             )
             val mb = { n: ULong -> "%.1f".format(n.toDouble() / (1024 * 1024)) }
             Text(

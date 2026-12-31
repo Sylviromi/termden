@@ -218,7 +218,7 @@ private fun PcUpdateCard(model: AppModel) {
         }
         val bar = Modifier.padding(top = 12.dp).fillMaxWidth()
         val progress = model.pcUpdateProgress
-        if (progress != null) LinearWavyProgressIndicator({ progress }, bar, color = p.blue, trackColor = p.surface0)
+        if (progress != null) LinearWavyProgressIndicator({ progress }, bar, color = p.blue, trackColor = p.surface0, amplitude = { 1f })
         else LinearWavyProgressIndicator(bar, color = p.blue, trackColor = p.surface0)
         Text("Your agents keep running.", Modifier.padding(top = 10.dp), color = p.overlay, fontSize = 12.sp)
     }

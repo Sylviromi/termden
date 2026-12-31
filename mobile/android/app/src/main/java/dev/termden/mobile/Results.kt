@@ -1,3 +1,5 @@
+@file:OptIn(ExperimentalMaterial3ExpressiveApi::class)
+
 package dev.termden.mobile
 
 import android.content.ClipData
@@ -32,6 +34,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularWavyProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
@@ -107,6 +111,8 @@ fun ResultScreen(model: AppModel, id: Long) {
     val set = model.results?.firstOrNull { it.id == id }
     var lightbox by remember { mutableStateOf<String?>(null) }
     var sharing by remember { mutableStateOf(false) }
+    // Files being fetched from the PC, by index: "open" or "download".
+    var busy by remember { mutableStateOf(mapOf<Int, String>()) }
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     Column(Modifier.fillMaxSize()) {
@@ -143,12 +149,25 @@ fun ResultScreen(model: AppModel, id: Long) {
                             if (item.description.isNotBlank()) Text(item.description, color = p.subtext, fontSize = 13.sp)
                             if (item.kind != "image") Text(item.name, color = p.overlay, fontSize = 12.sp, fontFamily = FontFamily.Monospace)
                         }
-                        if (item.kind != "image") TextButton(onClick = {
-                            scope.launch { model.resultFile(context, set.id, i, item.name)?.let { handOff(context, it, send = false) } }
-                        }) { Text("Open") }
-                        IconButton(onClick = {
-                            scope.launch { model.resultFile(context, set.id, i, item.name)?.let { download(context, it) } }
-                        }) { Icon(Glyphs.Download, "Download ${item.name}", tint = p.subtext) }
+                        // One fetch per file at a time; the spinner marks the button that started it.
+                        fun fetch(what: String, then: suspend (File) -> Unit) {
+                            if (busy.containsKey(i)) return
+                            busy = busy + (i to what)
+                            scope.launch {
+                                try {
+                                    model.resultFile(context, set.id, i, item.name)?.let { then(it) }
+                                } finally {
+                                    busy = busy - i
+                                }
+                            }
+                        }
+                        val spinner = @Composable { CircularWavyProgressIndicator(Modifier.size(22.dp), color = p.blue, trackColor = p.surface0) }
+                        if (item.kind != "image") TextButton(onClick = { fetch("open") { handOff(context, it, send = false) } }) {
+                            if (busy[i] == "open") spinner() else Text("Open")
+                        }
+                        IconButton(onClick = { fetch("download") { download(context, it) } }) {
+                            if (busy[i] == "download") spinner() else Icon(Glyphs.Download, "Download ${item.name}", tint = p.subtext)
+                        }
                     }
                 }
             }
