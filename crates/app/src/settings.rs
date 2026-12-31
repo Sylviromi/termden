@@ -97,6 +97,7 @@ pub fn render(
                             .child(row("Sidebar", theme).child(sidebar_choices(app, cx))),
                     ))
                     .child(section("UPDATES", theme, update_row(app, cx)))
+                    .child(section("BACKGROUND", theme, service_row(app, cx)))
                     .child(section(
                         "SHORTCUTS · CTRL+SHIFT +",
                         theme,
@@ -564,6 +565,68 @@ fn update_row(app: &TermdenApp, cx: &mut Context<TermdenApp>) -> AnyElement {
                         } else {
                             "Check now"
                         }),
+                ),
+        )
+        .into_any_element()
+}
+
+/// The background service (see `service`): agents and the phone server from
+/// login or boot on, without the window.
+fn service_row(app: &TermdenApp, cx: &mut Context<TermdenApp>) -> AnyElement {
+    let theme = &app.theme;
+    let on = crate::service::installed();
+    let note = app.service_note.clone().unwrap_or_else(|| {
+        if on {
+            "On: runs at login, window or not".into()
+        } else {
+            "Keep agents and the phone going with the window closed".into()
+        }
+    });
+    row("Run in the background", theme)
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(10.))
+                .text_size(theme.ui(10.5))
+                .text_color(theme.subtext)
+                .child(note)
+                .child(
+                    div()
+                        .id("toggle-service")
+                        .px(px(10.))
+                        .h(px(26.))
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .rounded(px(7.))
+                        .border_1()
+                        .border_color(theme.text.opacity(0.10))
+                        .cursor_pointer()
+                        .hover(|style| style.bg(theme.surface0))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.service_note = Some("Working...".into());
+                            cx.notify();
+                            // loginctl may wait on a polkit prompt: off the UI thread.
+                            cx.spawn(async move |this, cx| {
+                                let result = cx
+                                    .background_executor()
+                                    .spawn(async move {
+                                        if on {
+                                            crate::service::disable()
+                                        } else {
+                                            crate::service::enable()
+                                        }
+                                    })
+                                    .await;
+                                let _ = this.update(cx, |this, cx| {
+                                    this.service_note = Some(result.unwrap_or_else(|e| format!("Failed: {e}")));
+                                    cx.notify();
+                                });
+                            })
+                            .detach();
+                        }))
+                        .child(if on { "Turn off" } else { "Turn on" }),
                 ),
         )
         .into_any_element()

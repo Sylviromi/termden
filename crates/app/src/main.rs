@@ -7,6 +7,7 @@ mod decorations;
 mod mock;
 mod panel;
 mod popup;
+mod service;
 mod settings;
 mod showcase;
 mod state;

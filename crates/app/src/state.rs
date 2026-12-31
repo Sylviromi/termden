@@ -157,6 +157,8 @@ pub struct TermdenApp {
     /// The phone asked for this update: restart into it once installed,
     /// since nobody is at the PC to press Restart.
     pub update_remote: bool,
+    /// What the last background-service toggle did, or its error.
+    pub service_note: Option<String>,
     /// Per-workspace token/MCP/uptime numbers (`stats.rs`), refreshed on the
     /// background executor.
     pub stats: crate::stats::StatsCache,
@@ -288,6 +290,7 @@ impl TermdenApp {
             update: None,
             update_open: false,
             update_remote: false,
+            service_note: None,
             stats: Default::default(),
             stats_scroll: ScrollHandle::new(),
             scroll_lines: 0.0,
