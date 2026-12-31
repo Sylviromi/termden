@@ -552,7 +552,8 @@ fn answer(line: &str) -> Vec<u8> {
         ["pc-update"] => Some(crate::request("update remote")),
         ["pc-update-status"] => Some(crate::request("update status")),
         ["results"] => Some(results()),
-        ["result-file", id, i] => Some(result_file(id, i)),
+        ["result-file", id, i] => Some(result_file(id, i, false)),
+        ["result-file", id, i, "preview"] => Some(result_file(id, i, true)),
         // `wait` gives the phone its longer reply timeout, for the copy.
         ["share", id, hours, "wait"] => Some(share(id, hours)),
         _ => None,
@@ -846,8 +847,33 @@ fn media_kind(path: &std::path::Path) -> &'static str {
     }
 }
 
-/// One file of a result set, base64, for the phone to show.
-fn result_file(id: &str, index: &str) -> Result<String, String> {
+/// Longest side of an image preview: sharp on a phone, a few hundred KiB.
+const PREVIEW_PX: u32 = 1600;
+
+/// A large image shrunk to PREVIEW_PX (JPEG, or PNG if it has transparency),
+/// or None when that would not make it smaller.
+fn shrink(bytes: &[u8]) -> Option<Vec<u8>> {
+    let img = image::load_from_memory(bytes).ok()?;
+    let img = if img.width().max(img.height()) > PREVIEW_PX {
+        img.thumbnail(PREVIEW_PX, PREVIEW_PX)
+    } else {
+        img
+    };
+    let mut out = Vec::new();
+    if img.color().has_alpha() {
+        img.write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png)
+            .ok()?;
+    } else {
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 85)
+            .encode_image(&img.to_rgb8())
+            .ok()?;
+    }
+    (out.len() < bytes.len()).then_some(out)
+}
+
+/// One file of a result set, base64, for the phone to show; with `preview`, a
+/// large image comes shrunk so the link carries it in a moment.
+fn result_file(id: &str, index: &str, preview: bool) -> Result<String, String> {
     use base64::Engine;
     let set = showcase(id)?;
     let item = index
@@ -867,94 +893,105 @@ fn result_file(id: &str, index: &str) -> Result<String, String> {
             MAX_UPLOAD >> 20
         ));
     }
-    let bytes = fs::read(&item.path).map_err(|e| e.to_string())?;
+    let mut bytes = fs::read(&item.path).map_err(|e| e.to_string())?;
+    if preview && media_kind(&item.path) == "image" {
+        bytes = shrink(&bytes).unwrap_or(bytes);
+    }
     Ok(base64::engine::general_purpose::STANDARD.encode(bytes))
 }
 
-// shortcut: shares go to the `rivy-heart` ssh alias of this PC's user; make
-// it a `remote` setting if termden ever runs where that alias is missing.
-const SHARE_SSH: &str = "rivy-heart";
-const SHARE_DIR: &str = "/var/lib/share";
-const SHARE_URL: &str = "https://share.rivynaut.com";
-/// Largest set a link may carry: the copy must finish within the phone's
-/// 40 s reply timeout.
-const MAX_SHARE: u64 = 100 << 20;
+/// The share server's upload endpoint (scripts/share-server).
+const SHARE_UPLOAD: &str = "https://share.rivynaut.com/upload";
+/// Largest set a link may carry: under Cloudflare's 100 MB request limit, and
+/// the upload must finish within the phone's 40 s reply timeout.
+const MAX_SHARE: u64 = 90 << 20;
 
-/// Copy a result set to the share server as a static page under a random
-/// path, gone after `hours` (the server's sweep reads `expires`). The reply
-/// is its link.
+/// Upload a result set to the share server, signed with this PC's relay
+/// identity, as a static page under a random path that the server deletes
+/// after `hours`. The reply is its link.
 fn share(id: &str, hours: &str) -> Result<String, String> {
+    use sha2::Digest;
+    use std::io::{Read, Write};
     let hours: u64 = match hours.parse() {
         Ok(h @ (1 | 24 | 168)) => h,
         _ => return Err("a link lasts 1, 24 or 168 hours".into()),
     };
     let set = showcase(id)?;
-    let total: u64 = set
-        .items
-        .iter()
-        .map(|item| fs::metadata(&item.path).map(|m| m.len()).unwrap_or(0))
-        .sum();
-    if total > MAX_SHARE {
+    // Files deleted since the agent showed them are left out.
+    let mut shared = Vec::new();
+    let mut files = Vec::new();
+    for (i, item) in set.items.iter().enumerate() {
+        let meta = match fs::metadata(&item.path) {
+            Ok(meta) if meta.is_file() => meta,
+            _ => continue,
+        };
+        let ext = item
+            .path
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("bin");
+        let name = format!("{i}.{}", ext.to_lowercase());
+        files.push((name.clone(), meta.len()));
+        shared.push((item, name));
+    }
+    if shared.is_empty() {
+        return Err("none of its files are on the PC anymore".into());
+    }
+    let page = share_page(&set, &shared, hours);
+    files.push(("index.html".into(), page.len() as u64));
+    if files.iter().map(|(_, size)| size).sum::<u64>() > MAX_SHARE {
         return Err(format!("set over {} MiB", MAX_SHARE >> 20));
     }
-    let token = hex(&random::<16>());
-    let dir = std::env::temp_dir().join(format!("termden-share-{token}"));
-    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let built = (|| {
-        // Files deleted since the agent showed them are left out.
-        let mut shared = Vec::new();
-        for (i, item) in set
-            .items
-            .iter()
-            .enumerate()
-            .filter(|(_, item)| item.path.is_file())
-        {
-            let ext = item
-                .path
-                .extension()
-                .and_then(|e| e.to_str())
-                .unwrap_or("bin");
-            let name = format!("{i}.{}", ext.to_lowercase());
-            fs::copy(&item.path, dir.join(&name))
+    let identity = Store::load()?.keys()?.identity;
+    let body = std::env::temp_dir().join(format!("termden-share-{}", hex(&random::<16>())));
+    let sent = (|| {
+        let mut out = fs::File::create(&body).map_err(|e| e.to_string())?;
+        let manifest = serde_json::to_string(&files).map_err(|e| e.to_string())?;
+        writeln!(out, "{manifest}").map_err(|e| e.to_string())?;
+        for ((item, _), (_, size)) in shared.iter().zip(&files) {
+            let copied = fs::File::open(&item.path)
+                .and_then(|f| std::io::copy(&mut f.take(*size), &mut out))
                 .map_err(|e| format!("{}: {e}", item.path.display()))?;
-            shared.push((item, name));
+            if copied != *size {
+                return Err(format!("{} changed while sharing", item.path.display()));
+            }
         }
-        if shared.is_empty() {
-            return Err("none of its files are on the PC anymore".to_string());
-        }
-        let expires = now() + hours * 3600;
-        fs::write(dir.join("expires"), expires.to_string()).map_err(|e| e.to_string())?;
-        fs::write(dir.join("index.html"), share_page(&set, &shared, hours))
+        out.write_all(page.as_bytes()).map_err(|e| e.to_string())?;
+        drop(out);
+        let mut sha = sha2::Sha256::new();
+        std::io::copy(&mut fs::File::open(&body).map_err(|e| e.to_string())?, &mut sha)
             .map_err(|e| e.to_string())?;
-        let dest = format!("{SHARE_SSH}:{SHARE_DIR}/{token}");
-        let ok = Command::new("scp")
-            .args(["-q", "-r", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10"])
-            .arg(&dir)
-            .arg(&dest)
-            .status()
-            .map_err(|e| e.to_string())?
-            .success()
-            && Command::new("ssh")
-                .args([
-                    "-o",
-                    "BatchMode=yes",
-                    SHARE_SSH,
-                    "chmod",
-                    "-R",
-                    "a+rX",
-                    &format!("{SHARE_DIR}/{token}"),
-                ])
-                .status()
-                .map_err(|e| e.to_string())?
-                .success();
-        if ok {
-            Ok(())
+        let time = now();
+        let sig = identity.sign(
+            format!("termden-share\n{hours}\n{time}\n{}", hex(&sha.finalize())).as_bytes(),
+        );
+        let out = Command::new("curl")
+            .args(["-sS", "--fail-with-body", "--max-time", "38", "--connect-timeout", "10"])
+            .args(["-H", "Content-Type: application/octet-stream"])
+            .args(["-H", &format!("X-Termden-Key: {}", hex(&identity.signing_public()))])
+            .args(["-H", &format!("X-Termden-Time: {time}")])
+            .args(["-H", &format!("X-Termden-Sig: {}", hex(&sig))])
+            .arg("--data-binary")
+            .arg(format!("@{}", body.display()))
+            .arg(format!("{SHARE_UPLOAD}?hours={hours}"))
+            .output()
+            .map_err(|e| format!("curl: {e}"))?;
+        let reply = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if out.status.success() && reply.starts_with("https://") {
+            Ok(reply)
+        } else if !reply.is_empty() {
+            // A proxy in front may answer with a whole HTML page.
+            let first: String = reply.lines().next().unwrap_or("").chars().take(200).collect();
+            Err(format!("share server: {first}"))
         } else {
-            Err("could not copy the set to the share server".to_string())
+            Err(format!(
+                "could not reach the share server: {}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            ))
         }
     })();
-    let _ = fs::remove_dir_all(&dir);
-    built.map(|()| format!("{SHARE_URL}/{token}/"))
+    let _ = fs::remove_file(&body);
+    sent
 }
 
 /// Material Symbols "download", inline so the page needs nothing else.
@@ -1495,6 +1532,7 @@ mod tests {
             title: "<b>A & B</b>".into(),
             description: String::new(),
             time: "15:00".into(),
+            shared_at: 0,
             items: vec![
                 termden_core::ShowItem {
                     path: "/x/a.PNG".into(),
@@ -1518,6 +1556,25 @@ mod tests {
         assert!(page.contains("download=\"notes.txt\"") && page.contains("lasts 1 day"));
         assert!(page.contains("<a class=\"dl\" href=\"0.png\" download=\"a.PNG\">"));
         assert!(share("1", "5").unwrap_err().contains("1, 24 or 168"));
+    }
+
+    #[test]
+    fn shrink_fits_large_images_and_keeps_alpha_as_png() {
+        let encode = |img: image::DynamicImage| {
+            let mut out = Vec::new();
+            img.write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png)
+                .unwrap();
+            out
+        };
+        let noisy = |x: u32, y: u32| ((x * 7919 + y * 104_729) % 251) as u8;
+        let rgb = image::RgbImage::from_fn(3200, 1800, |x, y| image::Rgb([noisy(x, y), 0, 0]));
+        let small = image::load_from_memory(&shrink(&encode(rgb.into())).unwrap()).unwrap();
+        assert_eq!((small.width(), small.height()), (1600, 900));
+        let rgba =
+            image::RgbaImage::from_fn(2000, 1000, |x, y| image::Rgba([noisy(x, y), 0, 0, 128]));
+        let small = shrink(&encode(rgba.into())).unwrap();
+        assert_eq!(image::guess_format(&small).unwrap(), image::ImageFormat::Png);
+        assert!(shrink(b"not an image").is_none());
     }
 
     #[test]

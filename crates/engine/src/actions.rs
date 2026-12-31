@@ -13,6 +13,14 @@ use crate::engine::{Engine, Mode};
 
 /// Result sets kept (and persisted); older ones drop off.
 pub const SHOWCASES_KEPT: usize = 20;
+/// Days a result set is kept.
+pub const SHOWCASE_DAYS: u64 = 7;
+
+fn unix_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
 use crate::pty;
 
 /// No saved state yet: one workspace on the launch directory, one shell.
@@ -644,11 +652,28 @@ impl Engine {
             title,
             description,
             time: crate::engine::clock(0),
+            shared_at: unix_now(),
             items,
+        });
+        self.prune_showcases();
+        self.save();
+    }
+
+    /// Drops result sets past SHOWCASE_DAYS, those whose files are all gone,
+    /// and all but the newest SHOWCASES_KEPT. The files themselves stay.
+    pub fn prune_showcases(&mut self) {
+        let now = unix_now();
+        for set in &mut self.showcases {
+            if set.shared_at == 0 {
+                set.shared_at = now;
+            }
+        }
+        self.showcases.retain(|set| {
+            now.saturating_sub(set.shared_at) < SHOWCASE_DAYS * 86_400
+                && set.items.iter().any(|item| item.path.is_file())
         });
         let excess = self.showcases.len().saturating_sub(SHOWCASES_KEPT);
         self.showcases.drain(..excess);
-        self.save();
     }
 
     pub fn expand_workspace(&mut self, ws: WorkspaceId, expanded: bool) {

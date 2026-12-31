@@ -1,0 +1,20 @@
+[Unit]
+Description=Upload endpoint for result sets shared from the termden phone app
+After=network.target
+
+[Service]
+ExecStart=/usr/bin/python3 /usr/local/bin/share-upload
+User=share
+Group=share
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ReadWritePaths=/var/lib/share
+MemoryMax=256M
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

@@ -45,6 +45,8 @@ qrcode = { version = "0.14", default-features = false }
 sha2 = "0.10"
 # Files the phone attaches (`upload`), base64 on the line (already in the tree).
 base64 = "0.22"
+# Shrinks result images for the phone (already in the tree through gpui).
+image = "0.25"
 # Asks the compositor whether it draws title bars (decorations.rs).
 wayland-client = "0.31"
 

@@ -1,0 +1,14 @@
+#!/bin/sh
+# Delete shared result sets (termdenctl remote `share`) once their time is up,
+# and uploads share-upload left half done.
+now=$(date +%s)
+for d in /var/lib/share/*/; do
+  [ -d "$d" ] || continue
+  e=$(cat "$d/expires" 2>/dev/null || echo "")
+  case $e in
+    ""|*[!0-9]*) [ -n "$(find "$d" -maxdepth 0 -mmin +1440)" ] && rm -rf -- "$d" ;;
+    *) [ "$now" -ge "$e" ] && rm -rf -- "$d" ;;
+  esac
+done
+find /var/lib/share/.tmp -mindepth 1 -maxdepth 1 -mmin +60 -exec rm -rf -- {} + 2>/dev/null
+exit 0

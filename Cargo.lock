@@ -5641,6 +5641,7 @@ dependencies = [
  "async-channel 2.5.0",
  "base64",
  "gpui",
+ "image",
  "libc",
  "pkg-config",
  "qrcode",

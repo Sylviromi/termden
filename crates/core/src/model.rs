@@ -290,6 +290,9 @@ pub struct Showcase {
     pub description: String,
     /// Wall-clock time it was shared, e.g. `14:05`.
     pub time: String,
+    /// Unix seconds it was shared; 0 in sets saved before this was kept.
+    #[serde(default)]
+    pub shared_at: u64,
     pub items: Vec<ShowItem>,
 }
 

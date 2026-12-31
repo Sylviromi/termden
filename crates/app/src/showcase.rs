@@ -139,10 +139,11 @@ fn index(app: &TermdenApp) -> String {
             .to_string()
     } else {
         format!(
-            "<header><div><h1>Shared results</h1><div class=meta>latest {} kept</div></div>\
+            "<header><div><h1>Shared results</h1><div class=meta>latest {} kept for {} days</div></div>\
              <a class=all href=\"../\">Latest</a></header>\
              <main><div class=sets>{rows}</div></main>",
-            KEEP
+            KEEP,
+            termden_engine::actions::SHOWCASE_DAYS
         )
     };
     document(app, "results", SHOW_CSS, &body)

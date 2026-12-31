@@ -409,6 +409,22 @@ To add one: put its Ghostty theme file name, id and display name in
   `Termden.kt` (FileProvider + package installer); Android only accepts it when signed with
   the same key. x86_64 (emulator) builds are not uploaded unless
   `TERMDEN_APP_DEST` is set.
+- Share links: `remote` `share <id> <hours> wait` POSTs the set (JSON manifest
+  line, then the files and a generated `index.html`) with `curl` to
+  `https://share.rivynaut.com/upload`, signed with the PC's relay identity
+  key, so any user's PC can share and nobody needs ssh. The server side is
+  `scripts/share-server` (deploy with its `deploy.sh`): `share-upload`
+  (Python, 127.0.0.1:8124, user `share`) checks the signature, clock (5 min),
+  1/24/168 h, 95 MiB per set, 500 MiB live per key and 10 GiB in total, then
+  moves the set from `/var/lib/share/.tmp` (same mount: systemd's
+  `ReadWritePaths` makes each path its own) into `/var/lib/share/<random>/`
+  with `expires` and `owner`;
+  `share-sweep.timer` deletes it when expired. Keys are free to mint, so the
+  total cap is the real abuse limit. Caddyfile, inside `handle @share`:
+  `@upload path /upload` + `handle @upload { request_body { max_size 96MiB }
+  reverse_proxy 127.0.0.1:8124 }`, and `@expires path */expires */owner
+  /.tmp/*` so none of those is served. Cloudflare sits in front: bodies over 100 MB are
+  refused there, hence `MAX_SHARE` = 90 MiB.
 - Tile view: chat only (no terminal); shells are left out of the phone
   entirely. A waiting question or permission prompt shows its choices as
   buttons, from `prompt`: asked when the tile opens, its status or turns

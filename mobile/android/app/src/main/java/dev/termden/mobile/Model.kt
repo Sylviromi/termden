@@ -578,13 +578,13 @@ class AppModel(private val app: Termden) {
         screen = Screen.Result(id)
     }
 
-    /** One image of a set, fetched from the PC once. */
+    /** One image of a set, fetched from the PC once, shrunk to a preview. */
     fun resultImage(id: Long, index: Int) {
         val key = "$id/$index"
         if (resultImages.containsKey(key) || !resultFetching.add(key)) return
         scope.launch {
             try {
-                val bytes = Base64.decode(call("result-file $id $index"), Base64.DEFAULT)
+                val bytes = Base64.decode(call("result-file $id $index preview"), Base64.DEFAULT)
                 val bitmap = io { BitmapFactory.decodeByteArray(bytes, 0, bytes.size) }
                 if (bitmap != null) resultImages[key] = bitmap.asImageBitmap() else resultGone[key] = "not an image the phone can show"
             } catch (e: Exception) {

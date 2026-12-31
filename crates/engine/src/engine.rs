@@ -175,6 +175,7 @@ impl Engine {
             version: 1,
         };
         engine.drop_placeholder_joins();
+        engine.prune_showcases();
         engine
     }
 
