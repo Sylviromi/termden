@@ -253,6 +253,7 @@ impl TermdenApp {
             "sampled_s": self.stats.at.map(|at| at.elapsed().as_secs()),
             "plans": self.stats.plans.iter().map(|plan| json!({
                 "name": plan.name,
+                "note": plan.note,
                 "limits": plan.limits.iter().map(|limit| json!({
                     "label": limit.label,
                     "used_percent": limit.used_percent,

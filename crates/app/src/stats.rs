@@ -33,6 +33,8 @@ pub struct StatsCache {
 pub struct Plan {
     pub name: &'static str,
     pub limits: Vec<Limit>,
+    /// Why there are no limits to show, when they could not be fetched.
+    pub note: Option<String>,
 }
 
 #[derive(Debug, Default, Clone, PartialEq)]
@@ -191,7 +193,7 @@ impl TermdenApp {
 type Collected = (HashMap<WorkspaceId, WorkspaceStats>, Vec<Plan>);
 
 /// When opencode Go limits were last asked for, and the answer.
-type GoCache = (Option<Instant>, Option<Vec<Limit>>);
+type GoCache = (Option<Instant>, Option<Result<Vec<Limit>, String>>);
 
 /// Last good opencode answers. opencode's database is busy while it writes
 /// and `opencode api` can time out; a failed read must not blank the pane.
@@ -366,6 +368,7 @@ fn collect(
         .map(|status| Plan {
             name: "Claude",
             limits: status.limits,
+            note: None,
         })
         .into_iter()
         .collect();
@@ -374,17 +377,23 @@ fn collect(
         .iter()
         .flat_map(|workspace| &workspace.agents)
         .any(|agent| agent.kind == HarnessKind::OpenCode);
-    if opencode {
+    if opencode || stats::opencode_go_signed_in() {
         let mut go = go.lock().unwrap_or_else(|error| error.into_inner());
         if go.0.is_none_or(|at| at.elapsed() >= GO_REFRESH) {
-            let fresh = stats::opencode_go_limits();
-            *go = (Some(Instant::now()), fresh.or_else(|| go.1.take()));
+            *go = (Some(Instant::now()), Some(stats::opencode_go_limits()));
         }
-        if let Some(limits) = go.1.clone() {
-            plans.push(Plan {
+        match go.1.clone() {
+            Some(Ok(limits)) => plans.push(Plan {
                 name: "opencode Go",
                 limits,
-            });
+                note: None,
+            }),
+            Some(Err(note)) => plans.push(Plan {
+                name: "opencode Go",
+                limits: Vec::new(),
+                note: Some(note),
+            }),
+            None => {}
         }
     }
     (out, plans)
@@ -526,6 +535,7 @@ fn demo(request: &Request) -> Collected {
                 limit("5h session", 42., 2 * 3600 + 180),
                 limit("week", 18., 4 * 86_400 + 5 * 3600),
             ],
+            note: None,
         },
         Plan {
             name: "opencode Go",
@@ -534,6 +544,7 @@ fn demo(request: &Request) -> Collected {
                 limit("week", 8., 5 * 86_400),
                 limit("month", 4., 17 * 86_400),
             ],
+            note: None,
         },
     ];
     (out, plans)
@@ -672,6 +683,12 @@ fn limits(app: &TermdenApp) -> AnyElement {
                         .child(plan.name),
                 )
                 .children(plan.limits.iter().map(|limit| meter(limit, now, theme)))
+                .children(plan.note.clone().map(|note| {
+                    div()
+                        .text_size(theme.ui(9.5))
+                        .text_color(theme.yellow)
+                        .child(note)
+                }))
         }))
         .children(plans.is_empty().then(|| {
             div()
@@ -679,7 +696,7 @@ fn limits(app: &TermdenApp) -> AnyElement {
                 .text_color(theme.overlay)
                 .child(
                     "Claude reports limits only to tiles started by this version: open a \
-                     new Claude tile. opencode Go shows while an opencode tile is open.",
+                     new Claude tile. opencode Go shows once opencode is signed in to a Go plan.",
                 )
         }))
         .into_any_element()

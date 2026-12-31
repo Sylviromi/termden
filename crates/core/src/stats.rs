@@ -121,21 +121,144 @@ fn parse_status(text: &str, at: u64) -> Option<ClaudeStatus> {
     })
 }
 
-/// opencode Go plan limits, asked of opencode itself (it holds the key):
-/// `opencode api --standalone GET /api/experimental/usage/limits`. Takes a
-/// couple of seconds; `None` when opencode is missing or the account has no Go
-/// plan.
-pub fn opencode_go_limits() -> Option<Vec<Limit>> {
+/// opencode Go plan limits. Asked of opencode itself first (it holds the key
+/// and refreshes logins): `opencode api --standalone GET
+/// /api/experimental/usage/limits`; opencode builds without that command
+/// get the same request made here (`go_usage_direct`). Takes a couple of
+/// seconds. `Err` says why there are none, for the user: an expired key, no Go
+/// plan, opencode missing.
+pub fn opencode_go_limits() -> Result<Vec<Limit>, String> {
     let out = std::process::Command::new("timeout")
         .args(["30", "opencode", "api", "--standalone", "GET"])
         .arg("/api/experimental/usage/limits")
         .current_dir(std::env::temp_dir())
         .stdin(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
-        .output()
-        .ok()?;
-    out.status.success().then_some(())?;
-    parse_go_limits(&String::from_utf8_lossy(&out.stdout))
+        .output();
+    let Ok(out) = out else {
+        return go_usage_direct();
+    };
+    let text = String::from_utf8_lossy(&out.stdout);
+    if out.status.success() {
+        return parse_go_limits(&text).ok_or_else(|| "this opencode account has no Go plan".into());
+    }
+    // opencode's own JSON error is the answer; anything else means this
+    // opencode has no `api` command.
+    if text.trim_start().starts_with('{') {
+        Err(go_limits_error(&text))
+    } else {
+        go_usage_direct()
+    }
+}
+
+/// The request opencode's `usage/limits` makes, from its saved login.
+fn go_usage_direct() -> Result<Vec<Limit>, String> {
+    let auth = opencode_auth().ok_or("opencode is not signed in")?;
+    let entry = ["opencode-go", "opencode"]
+        .iter()
+        .find_map(|name| auth.get(*name))
+        .ok_or("opencode is not signed in to OpenCode")?;
+    let token = match entry["type"].as_str() {
+        Some("oauth") => entry["access"].as_str(),
+        _ => entry["key"].as_str(),
+    }
+    .ok_or("opencode's saved login has no key")?;
+    // The key goes in on stdin, not argv, where any local user could read it.
+    let mut curl = std::process::Command::new("curl")
+        .args(["-sS", "-m", "20", "-K", "-", "-w", "\n%{http_code}"])
+        .arg("https://opencode.ai/zen/go/v1/usage")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map_err(|_| "curl is not installed".to_string())?;
+    if let Some(mut stdin) = curl.stdin.take() {
+        use std::io::Write;
+        let _ = writeln!(stdin, "header = \"Authorization: Bearer {token}\"");
+    }
+    let out = curl.wait_with_output().map_err(|e| e.to_string())?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    let (body, code) = text.rsplit_once('\n').unwrap_or(("", text.as_ref()));
+    match code.trim() {
+        "200" => parse_go_usage(body).ok_or_else(|| "opencode's usage answer was not understood".into()),
+        "401" => Err(go_limits_error("{\"message\":\"401\"}")),
+        "403" => Err("this opencode account has no Go plan".into()),
+        "000" | "" => Err("could not reach opencode.ai".into()),
+        other => Err(format!("opencode.ai answered HTTP {other}")),
+    }
+}
+
+/// opencode's saved logins (`auth.json`), keyed by provider.
+fn opencode_auth() -> Option<serde_json::Map<String, Value>> {
+    let data = match std::env::var("XDG_DATA_HOME") {
+        Ok(dir) if !dir.is_empty() => PathBuf::from(dir),
+        _ => PathBuf::from(std::env::var("HOME").ok()?).join(".local/share"),
+    };
+    let text = fs::read_to_string(data.join("opencode/auth.json")).ok()?;
+    serde_json::from_str::<Value>(&text).ok()?.as_object().cloned()
+}
+
+/// `{usage: {rolling, weekly, monthly}}`, each `{percent, resetsAt}` with
+/// `resetsAt` an ISO time or epoch milliseconds.
+fn parse_go_usage(text: &str) -> Option<Vec<Limit>> {
+    let value: Value = serde_json::from_str(text).ok()?;
+    let usage = value["usage"].as_object()?;
+    let limits: Vec<Limit> = [("5h session", "rolling"), ("week", "weekly"), ("month", "monthly")]
+        .into_iter()
+        .filter_map(|(label, key)| {
+            let limit = usage.get(key)?;
+            let resets_at = match &limit["resetsAt"] {
+                Value::Number(ms) => ms.as_u64().map(|ms| ms / 1000),
+                Value::String(iso) => iso_seconds(iso),
+                _ => None,
+            };
+            Some(Limit {
+                label,
+                used_percent: limit["percent"].as_f64()?,
+                resets_at,
+            })
+        })
+        .collect();
+    (!limits.is_empty()).then_some(limits)
+}
+
+/// Unix seconds of a UTC ISO 8601 time (`2026-12-31T14:00:00.000Z`).
+fn iso_seconds(iso: &str) -> Option<u64> {
+    let (date, time) = iso.split_once('T')?;
+    let mut d = date.split('-').map(|n| n.parse::<i64>().ok());
+    let (y, m, day) = (d.next()??, d.next()??, d.next()??);
+    let mut t = time.trim_end_matches('Z').split(':');
+    let (h, min) = (t.next()?.parse::<i64>().ok()?, t.next()?.parse::<i64>().ok()?);
+    let sec = t.next().map_or(Some(0.), |s| s.parse::<f64>().ok())? as i64;
+    // Days from 1970-01-01 to y-m-day (Howard Hinnant's days_from_civil).
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let doy = (153 * ((m + 9) % 12) + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    u64::try_from(days * 86_400 + h * 3600 + min * 60 + sec).ok()
+}
+
+/// opencode's error body, as something the user can act on.
+fn go_limits_error(text: &str) -> String {
+    let message = serde_json::from_str::<Value>(text.lines().next().unwrap_or(""))
+        .ok()
+        .and_then(|v| v["message"].as_str().map(str::to_string))
+        .unwrap_or_default();
+    if message.contains("401") {
+        "opencode's API key was rejected (expired?): make a new one at opencode.ai/console, then run `opencode auth login`".into()
+    } else if message.is_empty() {
+        "opencode could not fetch its usage".into()
+    } else {
+        message
+    }
+}
+
+/// The user signed opencode in to a Go plan: its limits are worth asking for
+/// even with no opencode tile open.
+pub fn opencode_go_signed_in() -> bool {
+    opencode_auth().is_some_and(|auth| auth.contains_key("opencode-go"))
 }
 
 fn parse_go_limits(text: &str) -> Option<Vec<Limit>> {
@@ -992,6 +1115,28 @@ mod tests {
         assert_eq!(limits[0].resets_at, Some(1_795_024_623));
         assert_eq!((limits[2].label, limits[2].used_percent), ("month", 4.));
         assert_eq!(parse_go_limits(r#"{"data":{"go":null}}"#), None);
+    }
+
+    #[test]
+    fn opencode_go_usage_read_direct() {
+        let text = r#"{"usage":{"rolling":{"percent":12,"status":"ok","resetsAt":"2026-12-31T14:00:00.000Z"},"weekly":{"percent":40,"resetsAt":1795392000000},"monthly":{"percent":4,"status":"ok","resetsAt":"2027-01-15T00:00:00Z"}}}"#;
+        let limits = parse_go_usage(text).unwrap();
+        assert_eq!(limits.len(), 3);
+        assert_eq!((limits[0].label, limits[0].used_percent), ("5h session", 12.));
+        assert_eq!(limits[0].resets_at, Some(1_798_725_600));
+        assert_eq!(limits[1].resets_at, Some(1_795_392_000));
+        assert_eq!(limits[2].resets_at, Some(1_799_971_200));
+        assert_eq!(iso_seconds("1970-01-01T00:00:00Z"), Some(0));
+        assert_eq!(iso_seconds("2000-03-01T00:00:00Z"), Some(951_868_800));
+        assert_eq!(parse_go_usage(r#"{"usage":{}}"#), None);
+    }
+
+    #[test]
+    fn opencode_go_errors_say_what_to_do() {
+        let expired = "{\"_tag\":\"ServiceUnavailableError\",\"message\":\"OpenCode Go usage is unavailable: StatusCode: non 2xx status code (401 GET https://opencode.ai/zen/go/v1/usage)\"}\nHTTP 503 Service Unavailable";
+        assert!(go_limits_error(expired).contains("opencode auth login"));
+        assert_eq!(go_limits_error("{\"message\":\"down\"}"), "down");
+        assert_eq!(go_limits_error(""), "opencode could not fetch its usage");
     }
 
     #[test]

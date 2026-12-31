@@ -545,6 +545,7 @@ fn answer(line: &str) -> Vec<u8> {
         // Read-only: the phone may follow the PC's theme, never set it.
         ["pc-theme"] => Some(Ok(termden_core::Config::load().theme.0)),
         // The phone compares it with its own release and asks for an update.
+        ["stats"] => Some(stats()),
         ["pc-version"] => Some(Ok(env!("CARGO_PKG_VERSION").to_string())),
         // Install and restart into the latest release, for a phone away from
         // the PC; the window does it (see `update remote`).
@@ -713,6 +714,68 @@ fn upload(harness: &str, name: &str, data: &str) -> Result<String, String> {
     }
     fs::write(&path, bytes).map_err(|e| e.to_string())?;
     Ok(path.display().to_string())
+}
+
+/// The window's stats pane data; with the window closed (termden running as
+/// a background service), at least the plan limits, worked out here.
+fn stats() -> Result<String, String> {
+    let reply = crate::request("stats")?;
+    if !reply.starts_with("error: the termden window is not open") {
+        return Ok(reply);
+    }
+    let state: serde_json::Value =
+        serde_json::from_str(&crate::request("state")?).map_err(|e| e.to_string())?;
+    let harnesses: Vec<(u32, String)> = state["workspaces"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|ws| ws["harnesses"].as_array().into_iter().flatten())
+        .filter_map(|h| Some((h["id"].as_u64()? as u32, h["kind"].as_str()?.to_string())))
+        .collect();
+    let json = |name: &str, limits: &[termden_core::stats::Limit], note: Option<String>| {
+        serde_json::json!({
+            "name": name,
+            "note": note,
+            "limits": limits.iter().map(|l| serde_json::json!({
+                "label": l.label, "used_percent": l.used_percent, "resets_at": l.resets_at,
+            })).collect::<Vec<_>>(),
+        })
+    };
+    let mut plans = Vec::new();
+    // Claude's limits: the newest status line of any Claude tile, as the window does.
+    let claude = harnesses
+        .iter()
+        .filter(|(_, kind)| kind == "claude-code")
+        .filter_map(|(id, _)| termden_core::stats::claude_status(termden_core::HarnessId::new(*id)))
+        .filter(|status| !status.limits.is_empty())
+        .max_by_key(|status| status.at);
+    if let Some(status) = claude {
+        plans.push(json("Claude", &status.limits, None));
+    }
+    if harnesses.iter().any(|(_, kind)| kind == "open-code")
+        || termden_core::stats::opencode_go_signed_in()
+    {
+        match go_limits_cached() {
+            Ok(limits) => plans.push(json("opencode Go", &limits, None)),
+            Err(note) => plans.push(json("opencode Go", &[], Some(note))),
+        }
+    }
+    Ok(serde_json::json!({ "mode": "live", "open": false, "plans": plans, "workspaces": [] }).to_string())
+}
+
+/// `opencode_go_limits` starts a process and may hit the network: once a minute.
+fn go_limits_cached() -> Result<Vec<termden_core::stats::Limit>, String> {
+    type Cache = Option<(std::time::Instant, Result<Vec<termden_core::stats::Limit>, String>)>;
+    static CACHE: std::sync::Mutex<Cache> = std::sync::Mutex::new(None);
+    let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    match &*cache {
+        Some((at, result)) if at.elapsed() < Duration::from_secs(60) => result.clone(),
+        _ => {
+            let result = termden_core::stats::opencode_go_limits();
+            *cache = Some((std::time::Instant::now(), result.clone()));
+            result
+        }
+    }
 }
 
 /// Result sets agents showed the user, newest first, from the engine's
@@ -894,8 +957,11 @@ fn share(id: &str, hours: &str) -> Result<String, String> {
     built.map(|()| format!("{SHARE_URL}/{token}/"))
 }
 
-/// The shared set as one static page: images and videos inline, other
-/// files as downloads.
+/// Material Symbols "download", inline so the page needs nothing else.
+const DOWNLOAD_ICON: &str = "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M5 20h14v-2H5v2zM19 9h-4V3H9v6H5l7 7 7-7z\"/></svg>";
+
+/// The shared set as one static page: images, videos and audio inline, and
+/// a download button for every file.
 fn share_page(
     set: &termden_core::Showcase,
     items: &[(&termden_core::ShowItem, String)],
@@ -918,11 +984,8 @@ fn share_page(
                 format!("<video src=\"{name}\" controls playsinline preload=\"metadata\"></video>")
             }
             "audio" => format!("<audio src=\"{name}\" controls></audio>"),
-            _ => format!(
-                "<a class=\"file\" href=\"{name}\" download=\"{}\">{}</a>",
-                esc(&file_name(&item.path)),
-                esc(&file_name(&item.path))
-            ),
+            // A plain file is only its caption and the download button.
+            _ => String::new(),
         };
         let caption = if item.caption.is_empty() {
             file_name(&item.path)
@@ -930,13 +993,15 @@ fn share_page(
             item.caption.clone()
         };
         body.push_str(&format!(
-            "<figure>{media}<figcaption><b>{}</b>{}</figcaption></figure>\n",
+            "<figure>{media}<figcaption><div><b>{}</b>{}</div>\
+             <a class=\"dl\" href=\"{name}\" download=\"{}\">{DOWNLOAD_ICON}Download</a></figcaption></figure>\n",
             esc(&caption),
             if item.description.is_empty() {
                 String::new()
             } else {
                 format!("<span>{}</span>", esc(&item.description))
             },
+            esc(&file_name(&item.path)),
         ));
     }
     let lasts = match hours {
@@ -950,7 +1015,8 @@ fn share_page(
 body{{margin:0;background:#11111b;color:#cdd6f4;font:15px/1.5 system-ui,sans-serif}}main{{max-width:880px;margin:0 auto;padding:24px 16px 48px}}\
 h1{{font-size:22px;margin:0 0 4px}}.meta{{color:#a6adc8;font-size:13px;margin-bottom:16px}}p{{color:#bac2de}}\
 figure{{margin:0 0 20px;background:#1e1e2e;border-radius:16px;overflow:hidden}}img,video{{display:block;width:100%;height:auto;background:#181825}}audio{{width:100%;padding:12px;box-sizing:border-box}}\
-figcaption{{padding:10px 14px 12px}}figcaption span{{display:block;color:#a6adc8;font-size:13px}}.file{{display:block;padding:16px 14px;color:#89b4fa}}\
+figcaption{{padding:10px 14px 12px;display:flex;align-items:center;gap:12px}}figcaption div{{flex:1;min-width:0;overflow-wrap:anywhere}}figcaption span{{display:block;color:#a6adc8;font-size:13px}}\
+.dl{{flex:none;display:inline-flex;align-items:center;gap:6px;padding:7px 12px;border:1px solid #45475a;border-radius:10px;color:#89b4fa;text-decoration:none;font-size:14px}}.dl:hover{{background:#313244}}.dl svg{{width:18px;height:18px;fill:currentColor}}\
 </style></head><body><main><h1>{title}</h1><div class=\"meta\">Shared by {from} from termden, link lasts {lasts}</div>{desc}{body}</main></body></html>\n",
         title = esc(&set.title),
         from = esc(&set.from_name),
@@ -1450,6 +1516,7 @@ mod tests {
         assert!(page.contains("&lt;b&gt;A &amp; B&lt;/b&gt;") && !page.contains("<b>A"));
         assert!(page.contains("<img src=\"0.png\" alt=\"&quot;cap&quot;\">"));
         assert!(page.contains("download=\"notes.txt\"") && page.contains("lasts 1 day"));
+        assert!(page.contains("<a class=\"dl\" href=\"0.png\" download=\"a.PNG\">"));
         assert!(share("1", "5").unwrap_err().contains("1, 24 or 168"));
     }
 
