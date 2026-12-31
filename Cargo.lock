@@ -5635,7 +5635,7 @@ dependencies = [
 
 [[package]]
 name = "termden"
-version = "0.13.3"
+version = "0.13.4"
 dependencies = [
  "alacritty_terminal",
  "async-channel 2.5.0",
@@ -5656,7 +5656,7 @@ dependencies = [
 
 [[package]]
 name = "termden-core"
-version = "0.13.3"
+version = "0.13.4"
 dependencies = [
  "rusqlite",
  "serde",
@@ -5666,7 +5666,7 @@ dependencies = [
 
 [[package]]
 name = "termden-engine"
-version = "0.13.3"
+version = "0.13.4"
 dependencies = [
  "alacritty_terminal",
  "libc",

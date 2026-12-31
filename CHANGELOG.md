@@ -5,6 +5,12 @@ publishes the section for a tag as its release notes, and the in-app update
 popup shows it: write a `## vX.Y.Z` section before tagging (CI refuses tags
 without one). Keep it to what users notice, one line each.
 
+## v0.13.4
+
+- opencode Go limits show again with opencode 2, which keeps its keys in its database instead of auth.json
+- Phone: PC updates show as a card with an Update button, like app updates, and update progress is a wavy bar
+- Phone: one slow answer from the PC no longer drops the connection; only that request fails, so the app stops reconnecting over and over on slow networks
+
 ## v0.13.3
 
 - Phone: share links work from any PC; they no longer need ssh access to the share server (sets up to 90 MiB)
