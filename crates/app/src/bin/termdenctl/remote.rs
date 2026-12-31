@@ -359,14 +359,21 @@ fn serve() -> Result<(), String> {
         .map_err(|e| e.to_string())?;
     let mut backoff = 1;
     let mut announced = false;
-    println!("termden remote: serving paired phones (ctrl-c stops)");
+    println!(
+        "{} termden remote: serving paired phones (ctrl-c stops)",
+        stamp()
+    );
     loop {
         let store = Store::load()?;
         let keys = store.keys()?;
         let mut stream = match relay::dial(&store.relay, Role::Host, &store.code) {
             Ok(stream) => stream,
             Err(e) => {
-                eprintln!("relay {}: {e}; retrying in {backoff}s", store.relay);
+                eprintln!(
+                    "{} relay {}: {e}; retrying in {backoff}s",
+                    stamp(),
+                    store.relay
+                );
                 std::thread::sleep(Duration::from_secs(backoff));
                 backoff = (backoff * 2).min(30);
                 continue;
@@ -431,13 +438,13 @@ fn session(mut stream: TcpStream, keys: &HostKeys) {
     let (link, client) = match tether_link::accept(stream, keys, local, admit) {
         Ok(pair) => pair,
         Err(e) => {
-            eprintln!("phone refused: {e}");
+            eprintln!("{} phone refused: {e}", stamp());
             return;
         }
     };
     let key = hex(&client.identity_key);
     let link = Arc::new(link);
-    println!("{} connected", client.name);
+    println!("{} {} connected", stamp(), client.name);
     while let Ok(message) = link.recv() {
         // Re-read per message, so `remote revoke` cuts a live phone off.
         if !Store::load().is_ok_and(|s| s.devices.iter().any(|d| d.key == key)) {
@@ -456,11 +463,13 @@ fn session(mut stream: TcpStream, keys: &HostKeys) {
                 line.to_string(),
             );
             std::thread::spawn(move || {
+                let started = Instant::now();
                 let mut reply = format!("#{id} ").into_bytes();
                 reply.extend(answer(&line));
                 log_action(&phone, &line, &reply);
+                log_slow(&phone, &line, started, reply.len());
                 if link.send(&reply).is_err() {
-                    println!("{phone}: reply lost");
+                    println!("{} {phone}: reply lost ({})", stamp(), verb(&line));
                     link.shutdown();
                 }
             });
@@ -469,12 +478,44 @@ fn session(mut stream: TcpStream, keys: &HostKeys) {
         let reply = answer(&line);
         log_action(&client.name, &line, &reply);
         if link.send(&reply).is_err() {
-            println!("{}: reply lost", client.name);
+            println!("{} {}: reply lost ({})", stamp(), client.name, verb(&line));
             break;
         }
     }
     link.shutdown();
-    println!("{} disconnected", client.name);
+    println!("{} {} disconnected", stamp(), client.name);
+}
+
+/// Local `HH:MM:SS` for remote.log lines.
+fn stamp() -> String {
+    // SAFETY: localtime_r only writes the tm we pass it.
+    unsafe {
+        let t = libc::time(std::ptr::null_mut());
+        let mut tm: libc::tm = std::mem::zeroed();
+        libc::localtime_r(&t, &mut tm);
+        format!("{:02}:{:02}:{:02}", tm.tm_hour, tm.tm_min, tm.tm_sec)
+    }
+}
+
+/// A request's verb, the only part of a line safe to log for any request.
+fn verb(line: &str) -> &str {
+    line.split_whitespace().next().unwrap_or("")
+}
+
+/// Requests that took long enough to near the phone's reply timeout (20 s;
+/// long polls are meant to wait, up to 25 s, and are left out).
+fn log_slow(phone: &str, line: &str, started: Instant, bytes: usize) {
+    let took = started.elapsed();
+    let long_poll = line.starts_with("wait-state") || line.ends_with(" wait");
+    if took > Duration::from_secs(5) && !long_poll {
+        println!(
+            "{} {phone}: slow {} took {} ms, {} KiB",
+            stamp(),
+            verb(line),
+            took.as_millis(),
+            bytes >> 10
+        );
+    }
 }
 
 /// Actions (not the polling) and every error go to `remote.log`. Typed text
@@ -761,12 +802,18 @@ fn stats() -> Result<String, String> {
             Err(note) => plans.push(json("opencode Go", &[], Some(note))),
         }
     }
-    Ok(serde_json::json!({ "mode": "live", "open": false, "plans": plans, "workspaces": [] }).to_string())
+    Ok(
+        serde_json::json!({ "mode": "live", "open": false, "plans": plans, "workspaces": [] })
+            .to_string(),
+    )
 }
 
 /// `opencode_go_limits` starts a process and may hit the network: once a minute.
 fn go_limits_cached() -> Result<Vec<termden_core::stats::Limit>, String> {
-    type Cache = Option<(std::time::Instant, Result<Vec<termden_core::stats::Limit>, String>)>;
+    type Cache = Option<(
+        std::time::Instant,
+        Result<Vec<termden_core::stats::Limit>, String>,
+    )>;
     static CACHE: std::sync::Mutex<Cache> = std::sync::Mutex::new(None);
     let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
     match &*cache {
@@ -959,16 +1006,28 @@ fn share(id: &str, hours: &str) -> Result<String, String> {
         out.write_all(page.as_bytes()).map_err(|e| e.to_string())?;
         drop(out);
         let mut sha = sha2::Sha256::new();
-        std::io::copy(&mut fs::File::open(&body).map_err(|e| e.to_string())?, &mut sha)
-            .map_err(|e| e.to_string())?;
+        std::io::copy(
+            &mut fs::File::open(&body).map_err(|e| e.to_string())?,
+            &mut sha,
+        )
+        .map_err(|e| e.to_string())?;
         let time = now();
-        let sig = identity.sign(
-            format!("termden-share\n{hours}\n{time}\n{}", hex(&sha.finalize())).as_bytes(),
-        );
+        let sig = identity
+            .sign(format!("termden-share\n{hours}\n{time}\n{}", hex(&sha.finalize())).as_bytes());
         let out = Command::new("curl")
-            .args(["-sS", "--fail-with-body", "--max-time", "38", "--connect-timeout", "10"])
+            .args([
+                "-sS",
+                "--fail-with-body",
+                "--max-time",
+                "38",
+                "--connect-timeout",
+                "10",
+            ])
             .args(["-H", "Content-Type: application/octet-stream"])
-            .args(["-H", &format!("X-Termden-Key: {}", hex(&identity.signing_public()))])
+            .args([
+                "-H",
+                &format!("X-Termden-Key: {}", hex(&identity.signing_public())),
+            ])
             .args(["-H", &format!("X-Termden-Time: {time}")])
             .args(["-H", &format!("X-Termden-Sig: {}", hex(&sig))])
             .arg("--data-binary")
@@ -981,7 +1040,13 @@ fn share(id: &str, hours: &str) -> Result<String, String> {
             Ok(reply)
         } else if !reply.is_empty() {
             // A proxy in front may answer with a whole HTML page.
-            let first: String = reply.lines().next().unwrap_or("").chars().take(200).collect();
+            let first: String = reply
+                .lines()
+                .next()
+                .unwrap_or("")
+                .chars()
+                .take(200)
+                .collect();
             Err(format!("share server: {first}"))
         } else {
             Err(format!(
@@ -1573,7 +1638,10 @@ mod tests {
         let rgba =
             image::RgbaImage::from_fn(2000, 1000, |x, y| image::Rgba([noisy(x, y), 0, 0, 128]));
         let small = shrink(&encode(rgba.into())).unwrap();
-        assert_eq!(image::guess_format(&small).unwrap(), image::ImageFormat::Png);
+        assert_eq!(
+            image::guess_format(&small).unwrap(),
+            image::ImageFormat::Png
+        );
         assert!(shrink(b"not an image").is_none());
     }
 
