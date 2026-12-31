@@ -17,7 +17,7 @@ android {
         targetSdk = 37
         // scripts/android.sh passes the commit count.
         versionCode = (project.findProperty("termdenBuild") as String? ?: "1").toInt()
-        versionName = "0.12.0"
+        versionName = "0.13.0"
         // One ABI per APK, the one the Rust core was built for.
         (project.findProperty("termdenAbi") as String?)?.let { ndk { abiFilters += it } }
     }

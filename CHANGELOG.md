@@ -5,6 +5,21 @@ publishes the section for a tag as its release notes, and the in-app update
 popup shows it: write a `## vX.Y.Z` section before tagging (CI refuses tags
 without one). Keep it to what users notice, one line each.
 
+## v0.13.0
+
+- Phone: a redesigned app with workspace chips, a Needs you list, a question card you can type into, and all 51 PC themes
+- Phone: see the results agents showed you, open or share any of their files, or share a whole set as a link that expires
+- Phone: attach photos and documents to a message; they are saved on the PC for the agent
+- Phone: agents are told when you write from the phone, so they show you results instead of pointing you at localhost or the PC's screen
+- Phone: choices that open a typed reply ask for the text, and the app can follow the PC's theme
+- Phone: pick any model of opencode's signed-in providers, from a list that scrolls
+- Phone: close a put-away workspace for good; reopening a chat is instant
+- Phone: app updates are offered even while the PC can't be reached
+- Claude questions that ring no bell (a model switch, folder trust) now mark the agent as needing you, except in the tile you are looking at
+- New Claude agents trust their folder, so their first turn never stalls on that prompt
+- opencode agents show how full their context is, like Claude's
+- The chat no longer loses older messages behind a few huge tool calls
+
 ## v0.12.2
 
 - Phone: the chat folds back-to-back thinking and tool calls into one quiet, collapsible card instead of a bubble each
