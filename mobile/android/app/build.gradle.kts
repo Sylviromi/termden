@@ -9,7 +9,9 @@ plugins {
 }
 
 android {
-    compileSdk = 37
+    compileSdk {
+        version = release(37) { minorApiLevel = 1 }
+    }
     namespace = "dev.termden.mobile"
     defaultConfig {
         applicationId = "dev.termden.mobile"
