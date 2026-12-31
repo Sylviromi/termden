@@ -810,20 +810,24 @@ fn stats() -> Result<String, String> {
 
 /// `opencode_go_limits` starts a process and may hit the network: once a minute.
 fn go_limits_cached() -> Result<Vec<termden_core::stats::Limit>, String> {
-    type Cache = Option<(
-        std::time::Instant,
-        Result<Vec<termden_core::stats::Limit>, String>,
-    )>;
-    static CACHE: std::sync::Mutex<Cache> = std::sync::Mutex::new(None);
+    type Limits = Result<Vec<termden_core::stats::Limit>, String>;
+    // (when the last read started, its answer): the phone gets the last
+    // answer at once and a stale one is read again in the background, since
+    // the read may take longer than the phone waits for `stats`.
+    static CACHE: std::sync::Mutex<(Option<Instant>, Option<Limits>)> =
+        std::sync::Mutex::new((None, None));
     let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
-    match &*cache {
-        Some((at, result)) if at.elapsed() < Duration::from_secs(60) => result.clone(),
-        _ => {
-            let result = termden_core::stats::opencode_go_limits();
-            *cache = Some((std::time::Instant::now(), result.clone()));
-            result
-        }
+    if cache.0.is_none_or(|at| at.elapsed() >= Duration::from_secs(60)) {
+        cache.0 = Some(Instant::now());
+        std::thread::spawn(|| {
+            let limits = termden_core::stats::opencode_go_limits();
+            CACHE.lock().unwrap_or_else(|e| e.into_inner()).1 = Some(limits);
+        });
     }
+    cache
+        .1
+        .clone()
+        .unwrap_or_else(|| Err("reading the opencode Go limits".into()))
 }
 
 /// Result sets agents showed the user, newest first, from the engine's
