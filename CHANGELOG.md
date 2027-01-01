@@ -5,6 +5,12 @@ publishes the section for a tag as its release notes, and the in-app update
 popup shows it: write a `## vX.Y.Z` section before tagging (CI refuses tags
 without one). Keep it to what users notice, one line each.
 
+## v0.13.6
+
+- Phone: result images load quickly even on slow connections: small thumbnails in the list, a few images at a time, and images that failed load again on their own
+- Phone: on the same Wi-Fi as the PC the app connects to it directly, so images, files and chats are much faster at home (Android asks for local network access)
+- Phone: making a share link shows what it is doing and how long it has taken instead of just "..."
+
 ## v0.13.5
 
 - Phone: with termden's window closed, plan limits answer at once instead of making the phone wait for opencode, which could stall the app
