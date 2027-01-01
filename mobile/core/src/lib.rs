@@ -1,6 +1,7 @@
 //! The phone end of `termdenctl remote`, for the Android app (Kotlin, through
 //! UniFFI): pairs once with a PC by the code `remote pair` shows, then runs
-//! control lines over an end-to-end encrypted tether link through the relay.
+//! control lines over an end-to-end encrypted tether link through the relay,
+//! or straight to the PC while both are on the same local network.
 //! Also watches for agent alerts while the app is in the background, and
 //! fetches new app builds, which Caddy serves on the relay's host.
 //!
@@ -14,7 +15,7 @@ use std::io::{ErrorKind, Read};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -33,6 +34,11 @@ const REPLY_TIMEOUT: Duration = Duration::from_secs(20);
 const PROBE_TIMEOUT: Duration = Duration::from_secs(15);
 /// Long polls (`wait-state`, `conversation ... wait`): the PC holds them 25 s.
 const WAIT_TIMEOUT: Duration = Duration::from_secs(40);
+/// How long dialing the PC directly may take before the relay is used: on
+/// another network the address leads nowhere.
+const LAN_TIMEOUT: Duration = Duration::from_secs(1);
+/// How often a link through the relay looks for the PC on the local network.
+const LAN_EVERY: Duration = Duration::from_secs(30);
 /// This build's number (`scripts/android.sh` sets it from the commit count).
 const BUILD: &str = env!("TERMDEN_APP_BUILD");
 
@@ -106,6 +112,10 @@ struct Pairing {
     host: String,
     name: String,
     identity: (String, String),
+    /// The PC's address on its local network (its `lan`), tried before the
+    /// relay.
+    #[serde(default)]
+    lan: Option<String>,
 }
 
 /// How the PC's keys are checked when it sends them.
@@ -114,7 +124,9 @@ enum Expect<'a> {
     Pinned(&'a str),
 }
 
-type Pending = Arc<Mutex<HashMap<u64, mpsc::Sender<R<Vec<u8>>>>>>;
+/// Each request's replies: pieces of a large one (`true`: more follow), then
+/// the last.
+type Pending = Arc<Mutex<HashMap<u64, mpsc::Sender<R<(bool, Vec<u8>)>>>>>;
 
 /// A live link. Requests go out tagged `#<id> <line>` and may overlap; one
 /// reader thread hands each tagged reply to the request waiting for it.
@@ -127,14 +139,16 @@ struct Live {
     heard: Arc<AtomicU64>,
     /// Late replies on this link since the last timely one.
     late: Arc<AtomicU64>,
+    /// Straight to the PC on the local network, not through the relay.
+    direct: bool,
 }
 
 impl Live {
-    fn new(link: Link) -> Self {
+    fn new(link: Link, direct: bool) -> Self {
         // Dead links show up as replies that never come (REPLY_TIMEOUT), not
         // as a quiet reader: the link idles between long polls.
         let _ = link.set_read_timeout(None);
-        let live = Live { link: Arc::new(link), pending: Pending::default(), dead: Arc::default(), heard: Arc::default(), late: Arc::default() };
+        let live = Live { link: Arc::new(link), pending: Pending::default(), dead: Arc::default(), heard: Arc::default(), late: Arc::default(), direct };
         let (link, pending, dead, heard) = (live.link.clone(), live.pending.clone(), live.dead.clone(), live.heard.clone());
         std::thread::spawn(move || {
             let error = loop {
@@ -144,9 +158,11 @@ impl Live {
                 };
                 heard.fetch_add(1, Ordering::Relaxed);
                 match untag(&message) {
-                    Some((id, reply)) => {
-                        if let Some(tx) = pending.lock().unwrap().remove(&id) {
-                            let _ = tx.send(Ok(reply.to_vec()));
+                    Some((id, more, reply)) => {
+                        let mut pending = pending.lock().unwrap();
+                        let tx = if more { pending.get(&id).cloned() } else { pending.remove(&id) };
+                        if let Some(tx) = tx {
+                            let _ = tx.send(Ok((more, reply.to_vec())));
                         }
                     }
                     // A PC without tagged requests refuses the first one as an
@@ -170,11 +186,16 @@ impl Live {
     }
 }
 
-/// `#<id> <reply>` as the id and the reply.
-fn untag(message: &[u8]) -> Option<(u64, &[u8])> {
+/// `#<id> <reply>` as the id and the reply; `#<id>+ <piece>` is a piece of
+/// a large reply with more to follow.
+fn untag(message: &[u8]) -> Option<(u64, bool, &[u8])> {
     let rest = message.strip_prefix(b"#")?;
     let space = rest.iter().position(|&b| b == b' ')?;
-    Some((std::str::from_utf8(&rest[..space]).ok()?.parse().ok()?, &rest[space + 1..]))
+    let (id, more) = match rest[..space].strip_suffix(b"+") {
+        Some(id) => (id, true),
+        None => (&rest[..space], false),
+    };
+    Some((std::str::from_utf8(id).ok()?.parse().ok()?, more, &rest[space + 1..]))
 }
 
 /// The app's one handle on all of this.
@@ -192,6 +213,8 @@ pub struct Phone {
     muted: Mutex<HashSet<u64>>,
     progress: Mutex<Progress>,
     watching: AtomicBool,
+    /// Set when the PC has no `lan` (older termden): stop asking.
+    no_lan: AtomicBool,
 }
 
 #[uniffi::export]
@@ -200,7 +223,7 @@ impl Phone {
     pub fn new(dir: String, cache: String) -> Arc<Self> {
         let dir = PathBuf::from(dir);
         let muted = fs::read(dir.join("muted.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-        Arc::new(Phone {
+        let phone = Arc::new(Phone {
             dir,
             cache: cache.into(),
             live: Mutex::default(),
@@ -209,7 +232,11 @@ impl Phone {
             muted: Mutex::new(muted),
             progress: Mutex::default(),
             watching: AtomicBool::new(false),
-        })
+            no_lan: AtomicBool::new(false),
+        });
+        let weak = Arc::downgrade(&phone);
+        std::thread::spawn(move || lan_loop(weak));
+        phone
     }
 
     /// Pair with the code from `termdenctl remote pair` (scanned or pasted).
@@ -239,10 +266,11 @@ impl Phone {
             host: host.clone(),
             name: name.clone(),
             identity: (hex(&dh), hex(&sign)),
+            lan: None,
         };
         fs::create_dir_all(&self.dir).map_err(err)?;
         fs::write(self.dir.join("pairing.json"), serde_json::to_vec(&pairing).map_err(err)?).map_err(err)?;
-        *self.live.lock().unwrap() = Some(Live::new(link));
+        *self.live.lock().unwrap() = Some(Live::new(link, false));
         Ok(Paired { host, name })
     }
 
@@ -269,6 +297,16 @@ impl Phone {
             Some(message) => Err(message.into()),
             None => Ok(reply),
         }
+    }
+
+    /// `call` for a reply of raw bytes (`result-bytes`), which the PC sends
+    /// behind `bytes `.
+    pub fn call_bytes(&self, line: String) -> R<Vec<u8>> {
+        let reply = self.request(&line)?;
+        if let Some(message) = reply.strip_prefix(b"error: ") {
+            return Err(String::from_utf8_lossy(message).into_owned().into());
+        }
+        reply.strip_prefix(b"bytes ").map(<[u8]>::to_vec).ok_or_else(|| "unexpected reply from the PC".into())
     }
 
     pub fn set_visible(&self, on: bool) {
@@ -349,8 +387,10 @@ impl Phone {
             loop {
                 if slot.as_ref().is_none_or(|live| live.dead.load(Ordering::Relaxed)) {
                     let p = self.load()?.ok_or("not paired")?;
-                    let (link, _) = connect(&p.relay, &p.code, Expect::Pinned(&p.bundle), &identity(&p)?, &p.name, "")?;
-                    *slot = Some(Live::new(link));
+                    *slot = Some(match p.lan.as_deref().and_then(|lan| connect_lan(lan, &p).ok()) {
+                        Some(link) => Live::new(link, true),
+                        None => Live::new(connect(&p.relay, &p.code, Expect::Pinned(&p.bundle), &identity(&p)?, &p.name, "")?.0, false),
+                    });
                 }
                 let live = slot.as_ref().expect("connected above");
                 live.pending.lock().unwrap().insert(id, tx.clone());
@@ -369,7 +409,20 @@ impl Phone {
             }
         };
         let wait = if line.starts_with("wait-state") || line.ends_with(" wait") { WAIT_TIMEOUT } else { REPLY_TIMEOUT };
-        match rx.recv_timeout(wait) {
+        // A large reply may take long in all; the timeout is for silence.
+        let mut reply = Vec::new();
+        let outcome = loop {
+            match rx.recv_timeout(wait) {
+                Ok(Ok((true, piece))) => reply.extend(piece),
+                Ok(Ok((false, last))) => {
+                    reply.extend(last);
+                    break Ok(Ok(reply));
+                }
+                Ok(Err(e)) => break Ok(Err(e)),
+                Err(e) => break Err(e),
+            }
+        };
+        match outcome {
             Ok(reply) => {
                 late.store(0, Ordering::Relaxed);
                 reply
@@ -411,6 +464,39 @@ impl Phone {
             };
         pending.lock().unwrap().remove(&id);
         alive
+    }
+
+    /// While the link goes through the relay: learn the PC's local address
+    /// and, when it answers there, move to a direct link. Requests already
+    /// sent finish on the old link, which closes once long polls are over.
+    fn try_direct(&self) {
+        let on_relay = self.live.lock().unwrap().as_ref().is_some_and(|l| !l.direct && !l.dead.load(Ordering::Relaxed));
+        if !on_relay || self.no_lan.load(Ordering::Relaxed) {
+            return;
+        }
+        let Ok(Some(mut p)) = self.load() else { return };
+        let lan = match self.request("lan") {
+            Ok(reply) if reply.starts_with(b"error: ") => {
+                self.no_lan.store(true, Ordering::Relaxed);
+                return;
+            }
+            Ok(reply) => Some(String::from_utf8_lossy(&reply).trim().to_string()).filter(|a| !a.is_empty()),
+            Err(_) => return,
+        };
+        if p.lan != lan {
+            p.lan = lan;
+            if let Ok(json) = serde_json::to_vec(&p) {
+                let _ = fs::write(self.dir.join("pairing.json"), json);
+            }
+        }
+        let Some(link) = p.lan.as_deref().and_then(|lan| connect_lan(lan, &p).ok()) else { return };
+        let old = self.live.lock().unwrap().replace(Live::new(link, true));
+        if let Some(old) = old {
+            std::thread::spawn(move || {
+                std::thread::sleep(WAIT_TIMEOUT);
+                old.link.shutdown();
+            });
+        }
     }
 
     fn watch_loop(&self, alerts: &dyn Alerts) {
@@ -564,12 +650,38 @@ fn hex(bytes: &[u8]) -> String {
 /// Dial the PC, check the keys it sends first, then run the handshake.
 /// Returns the link and the keys as received.
 fn connect(relay_addr: &str, code: &str, expect: Expect, identity: &Identity, name: &str, token: &str) -> R<(Link, String)> {
-    let local = Endpoint { app: APP, name, max_frame: MAX_FRAME };
-    let mut stream = relay::dial(relay_addr, Role::Join, code).map_err(|e| match e.kind() {
+    let stream = relay::dial(relay_addr, Role::Join, code).map_err(|e| match e.kind() {
         ErrorKind::ConnectionRefused => "PC offline: termden is not running there".to_string(),
         _ => format!("cannot reach the relay: {e}"),
     })?;
     stream.set_read_timeout(Some(REPLY_TIMEOUT)).map_err(err)?;
+    handshake(stream, expect, identity, name, token)
+}
+
+/// A link straight to the PC at its local address, or an error when it is
+/// not there (another network, a firewall) or is not this pairing's PC.
+fn connect_lan(addr: &str, p: &Pairing) -> R<Link> {
+    let addr: std::net::SocketAddr = addr.parse().map_err(|_| "bad address")?;
+    let stream = std::net::TcpStream::connect_timeout(&addr, LAN_TIMEOUT).map_err(err)?;
+    stream.set_read_timeout(Some(PROBE_TIMEOUT)).map_err(err)?;
+    let _ = stream.set_nodelay(true);
+    Ok(handshake(stream, Expect::Pinned(&p.bundle), &identity(p)?, &p.name, "")?.0)
+}
+
+/// Every LAN_EVERY, while the phone is around, `try_direct`.
+fn lan_loop(phone: Weak<Phone>) {
+    loop {
+        std::thread::sleep(LAN_EVERY);
+        match phone.upgrade() {
+            Some(phone) => phone.try_direct(),
+            None => return,
+        }
+    }
+}
+
+/// The PC's keys, checked, then the link handshake.
+fn handshake(mut stream: std::net::TcpStream, expect: Expect, identity: &Identity, name: &str, token: &str) -> R<(Link, String)> {
+    let local = Endpoint { app: APP, name, max_frame: MAX_FRAME };
     let mut len = [0u8; 4];
     stream.read_exact(&mut len).map_err(|e| format!("PC did not answer: {e}"))?;
     let len = u32::from_be_bytes(len) as usize;
@@ -638,8 +750,9 @@ mod tests {
 
     #[test]
     fn untag_splits_id_and_reply() {
-        assert_eq!(super::untag(b"#12 pong"), Some((12, &b"pong"[..])));
-        assert_eq!(super::untag(b"#3 "), Some((3, &b""[..])));
+        assert_eq!(super::untag(b"#12 pong"), Some((12, false, &b"pong"[..])));
+        assert_eq!(super::untag(b"#3 "), Some((3, false, &b""[..])));
+        assert_eq!(super::untag(b"#7+ \x89PNG"), Some((7, true, &b"\x89PNG"[..])));
         assert_eq!(super::untag(b"pong"), None);
     }
 

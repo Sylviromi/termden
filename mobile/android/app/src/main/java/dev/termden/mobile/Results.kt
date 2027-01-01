@@ -58,6 +58,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -92,9 +93,9 @@ private fun ResultCard(model: AppModel, set: ResultSet) {
         val images = set.items.withIndex().filter { it.value.kind == "image" }.take(3)
         if (images.isNotEmpty()) Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             for ((i, _) in images) {
-                LaunchedEffect(set.id, i) { model.resultImage(set.id, i) }
+                LaunchedEffect(set.id, i) { while (!model.resultImage(set.id, i, thumb = true)) delay(3000) }
                 Box(Modifier.weight(1f).aspectRatio(1f).clip(RoundedCornerShape(10.dp)).background(p.crust)) {
-                    model.resultImages["${set.id}/$i"]?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
+                    (model.resultImages["${set.id}/$i/t"] ?: model.resultImages["${set.id}/$i"])?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
                     if (model.resultGone.containsKey("${set.id}/$i")) Icon(Glyphs.Gallery, "Gone", Modifier.align(Alignment.Center), tint = p.overlay)
                 }
             }
@@ -135,8 +136,8 @@ fun ResultScreen(model: AppModel, id: Long) {
                 val key = "${set.id}/$i"
                 Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(p.base)) {
                     if (item.kind == "image") {
-                        LaunchedEffect(key) { model.resultImage(set.id, i) }
-                        val bitmap = model.resultImages[key]
+                        LaunchedEffect(key) { while (!model.resultImage(set.id, i)) delay(3000) }
+                        val bitmap = model.resultImages[key] ?: model.resultImages["$key/t"]
                         if (bitmap != null) Image(bitmap, item.caption, Modifier.fillMaxWidth().heightIn(max = 520.dp).background(p.crust).clickable { lightbox = key }, contentScale = ContentScale.Fit)
                         else Box(Modifier.fillMaxWidth().height(180.dp).background(p.crust), contentAlignment = Alignment.Center) {
                             val gone = model.resultGone[key]
@@ -218,21 +219,38 @@ private fun ShareSheet(model: AppModel, set: ResultSet, onDismiss: () -> Unit) {
     val p = LocalPalette.current
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var busy by remember { mutableStateOf(false) }
+    // The link being made (its label) while the PC uploads the set.
+    var busy by remember { mutableStateOf<String?>(null) }
+    var seconds by remember { mutableStateOf(0) }
     var link by remember { mutableStateOf<String?>(null) }
     var error by remember { mutableStateOf("") }
     fun send(url: String) {
         val intent = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, url).putExtra(Intent.EXTRA_SUBJECT, set.title)
         context.startActivity(Intent.createChooser(intent, "Share ${set.title}"))
     }
+    LaunchedEffect(busy) {
+        seconds = 0
+        while (busy != null) {
+            delay(1000)
+            seconds++
+        }
+    }
     Sheet("Share a link", onDismiss) {
         val shown = link
-        if (shown == null) {
+        val making = busy
+        if (making != null) {
+            Row(horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                CircularWavyProgressIndicator(Modifier.size(36.dp), color = p.blue, trackColor = p.surface0)
+                Column {
+                    Text("Making a $making link", fontWeight = FontWeight.SemiBold)
+                    Text("Your PC is uploading ${set.items.size} ${if (set.items.size == 1) "file" else "files"} to the share server, ${seconds}s so far. Large sets can take up to 40s.", color = p.subtext, fontSize = 13.sp)
+                }
+            }
+        } else if (shown == null) {
             Text("Anyone with the link can open this set until it expires. Then it is deleted from the server.", color = p.subtext, fontSize = 13.sp)
             for ((label, hours) in listOf("1 hour" to 1, "1 day" to 24, "1 week" to 168)) {
-                SheetItem(if (busy) "$label..." else label) {
-                    if (busy) return@SheetItem
-                    busy = true
+                SheetItem(label) {
+                    busy = label
                     error = ""
                     scope.launch {
                         try {
@@ -242,7 +260,7 @@ private fun ShareSheet(model: AppModel, set: ResultSet, onDismiss: () -> Unit) {
                         } catch (e: AppModel.Failure) {
                             error = e.message ?: "sharing failed"
                         }
-                        busy = false
+                        busy = null
                     }
                 }
             }

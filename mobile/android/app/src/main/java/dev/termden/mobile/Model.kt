@@ -19,6 +19,8 @@ import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -245,8 +247,13 @@ class AppModel(private val app: Termden) {
 
     /** One control line on the PC. A lost link shows in the header (requests
      *  redial on their own); other errors are thrown for the caller. */
-    suspend fun call(line: String): String = try {
-        io { phone.call(line) }.also { linkDown = false }
+    suspend fun call(line: String): String = link { phone.call(line) }
+
+    /** `call` for a reply of raw bytes. */
+    suspend fun callBytes(line: String): ByteArray = link { phone.callBytes(line) }
+
+    private suspend fun <T> link(request: () -> T): T = try {
+        io(request).also { linkDown = false }
     } catch (e: PhoneException) {
         // A PC without this verb in its phone allowlist runs an older termden.
         val message = (e.message ?: "failed").let {
@@ -556,7 +563,6 @@ class AppModel(private val app: Termden) {
     val resultImages = mutableStateMapOf<String, ImageBitmap>()
     /** Images the PC could not send (deleted since, or too big). */
     val resultGone = mutableStateMapOf<String, String>()
-    private val resultFetching = mutableSetOf<String>()
 
     fun openResults() {
         error = ""
@@ -586,35 +592,47 @@ class AppModel(private val app: Termden) {
         screen = Screen.Result(id)
     }
 
-    /** One image of a set, fetched from the PC once, shrunk to a preview. */
-    fun resultImage(id: Long, index: Int) {
-        val key = "$id/$index"
-        if (resultImages.containsKey(key) || !resultFetching.add(key)) return
-        scope.launch {
+    /** One image of a set, fetched from the PC once: a thumbnail for the
+     *  list of sets (`thumb`), else a preview shrunk to fit the phone.
+     *  Call it from the composable showing it: leaving the screen cancels
+     *  the fetches still queued. False when the link dropped: try again. */
+    suspend fun resultImage(id: Long, index: Int, thumb: Boolean = false): Boolean {
+        val key = if (thumb) "$id/$index/t" else "$id/$index"
+        if (resultImages.containsKey(key) || resultGone.containsKey("$id/$index")) return true
+        // All replies share one link: a screen full of images asked at once
+        // queued behind each other past the reply timeout, and the link
+        // dropped, so a few at a time, in the order they are shown.
+        return resultSlots.withPermit {
             try {
-                val reply = try {
-                    call("result-file $id $index preview")
-                } catch (e: Failure) {
-                    // PCs before v0.13.3 only send the full file.
-                    if (e.message?.startsWith("unknown command") != true) throw e
-                    call("result-file $id $index")
-                }
-                val bytes = Base64.decode(reply, Base64.DEFAULT)
+                val bytes = resultBytes(id, index, if (thumb) "thumb" else "preview")
                 val bitmap = io { BitmapFactory.decodeByteArray(bytes, 0, bytes.size) }
-                if (bitmap != null) resultImages[key] = bitmap.asImageBitmap() else resultGone[key] = "not an image the phone can show"
-            } catch (e: Exception) {
-                resultFetching.remove(key)
-                if (e is Failure && !e.linkLost) resultGone[key] = e.message ?: "unavailable"
+                if (bitmap != null) resultImages[key] = bitmap.asImageBitmap() else resultGone["$id/$index"] = "not an image the phone can show"
+                true
+            } catch (e: Failure) {
+                val retry = e.linkLost || e.message?.contains("took too long") == true
+                if (!retry) resultGone["$id/$index"] = e.message ?: "unavailable"
+                !retry
             }
         }
     }
+
+    /** A file of a set as raw bytes: `thumb`, `preview` or `full`. PCs before
+     *  v0.13.6 only send base64, with no thumbnails. */
+    private suspend fun resultBytes(id: Long, index: Int, size: String): ByteArray = try {
+        callBytes("result-bytes $id $index $size")
+    } catch (e: Failure) {
+        if (e.message?.contains("too old") != true) throw e
+        Base64.decode(call(if (size == "full") "result-file $id $index" else "result-file $id $index preview"), Base64.DEFAULT)
+    }
+
+    private val resultSlots = Semaphore(2)
 
     /** One file of a set, downloaded to the cache for another app to open;
      *  null (with the error shown) if the PC refused it. */
     suspend fun resultFile(context: Context, id: Long, index: Int, name: String): java.io.File? = try {
         val file = java.io.File(context.cacheDir, "results/$id-$index/${java.io.File(name).name}")
         if (!file.exists()) {
-            val bytes = Base64.decode(call("result-file $id $index"), Base64.DEFAULT)
+            val bytes = resultBytes(id, index, "full")
             io { file.parentFile!!.mkdirs(); file.writeBytes(bytes) }
         }
         file

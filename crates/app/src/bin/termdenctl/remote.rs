@@ -2,7 +2,9 @@
 //!
 //! The phone and this process both dial out to a tether relay (no open ports,
 //! any network) and talk over an end-to-end encrypted `tether_link::Link`:
-//! the relay only sees a session code and message sizes. Each message from
+//! the relay only sees a session code and message sizes. A phone on the same
+//! local network dials this process directly instead (`serve_lan`), with the
+//! same handshake, so images and files skip the trip to the relay. Each message from
 //! the phone is one control-socket line from `ALLOWED`; the reply is the
 //! control output. Pairing pins the phone's identity key with a single-use
 //! token from `remote pair`; anything else is refused in the handshake.
@@ -12,7 +14,7 @@
 
 use std::fs;
 use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
-use std::net::TcpStream;
+use std::net::{IpAddr, TcpListener, TcpStream, UdpSocket};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::net::UnixStream;
@@ -20,6 +22,7 @@ use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -63,12 +66,18 @@ const ALLOWED: &[&str] = &[
     "pc-update-status",
     "results",
     "result-file",
+    "result-bytes",
     "share",
+    "lan",
 ];
 /// Matches the phone's, so an `upload` line fits.
 const MAX_FRAME: usize = 16 << 20;
 /// Largest file the phone may attach: base64 of it stays well under MAX_FRAME.
 const MAX_UPLOAD: usize = 10 << 20;
+/// Where phones on the local network dial this process directly.
+const LAN_PORT: u16 = 47319;
+/// Whether `serve_lan` listens, so `lan` only offers a port that answers.
+static LAN_UP: AtomicBool = AtomicBool::new(false);
 const TOKEN_LIFETIME: u64 = 10 * 60;
 /// The relay pings a waiting host every 15 s; silence this long means the link is dead.
 const RELAY_SILENCE: Duration = Duration::from_secs(45);
@@ -357,6 +366,7 @@ fn serve() -> Result<(), String> {
     lock.set_len(0)
         .and_then(|()| (&lock).write_all(std::process::id().to_string().as_bytes()))
         .map_err(|e| e.to_string())?;
+    std::thread::spawn(serve_lan);
     let mut backoff = 1;
     let mut announced = false;
     println!(
@@ -396,6 +406,64 @@ fn serve() -> Result<(), String> {
             std::thread::spawn(move || session(stream, &keys));
         }
     }
+}
+
+/// Phones on the same network dial here instead of through the relay (they
+/// learn the address with `lan`); the handshake and admission are the same.
+fn serve_lan() {
+    let listener = match TcpListener::bind(("0.0.0.0", LAN_PORT)) {
+        Ok(listener) => listener,
+        Err(e) => {
+            eprintln!("{} direct link off: port {LAN_PORT}: {e}", stamp());
+            return;
+        }
+    };
+    LAN_UP.store(true, Ordering::Relaxed);
+    for stream in listener.incoming().flatten() {
+        // A PC on a public address is reached through the relay alone.
+        if !stream.peer_addr().is_ok_and(|a| is_local(a.ip())) {
+            continue;
+        }
+        // A phone that left the network goes quiet without closing.
+        if stream.set_read_timeout(Some(RELAY_SILENCE)).is_err() {
+            continue;
+        }
+        let Ok(keys) = Store::load().and_then(|s| s.keys()) else {
+            continue;
+        };
+        std::thread::spawn(move || session(stream, &keys));
+    }
+}
+
+/// A private, link-local or loopback address.
+fn is_local(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(ip) => ip.is_private() || ip.is_link_local() || ip.is_loopback(),
+        IpAddr::V6(ip) => match ip.to_ipv4_mapped() {
+            Some(v4) => is_local(IpAddr::V4(v4)),
+            // fc00::/7 unique local, fe80::/10 link-local.
+            None => {
+                ip.is_loopback()
+                    || ip.segments()[0] & 0xfe00 == 0xfc00
+                    || ip.segments()[0] & 0xffc0 == 0xfe80
+            }
+        },
+    }
+}
+
+/// This PC's address and port on its local network for a phone there to
+/// dial, or empty when it has none (or `serve_lan` could not listen).
+fn lan() -> Result<String, String> {
+    // Connecting a UDP socket sends nothing; it picks the outgoing interface.
+    let ip = UdpSocket::bind("0.0.0.0:0")
+        .and_then(|s| s.connect("8.8.8.8:80").and_then(|()| s.local_addr()))
+        .map(|a| a.ip());
+    Ok(match ip {
+        Ok(ip) if LAN_UP.load(Ordering::Relaxed) && is_local(ip) && !ip.is_loopback() => {
+            format!("{ip}:{LAN_PORT}")
+        }
+        _ => String::new(),
+    })
 }
 
 /// True once the relay paired a phone; false when the link went quiet or closed.
@@ -464,11 +532,22 @@ fn session(mut stream: TcpStream, keys: &HostKeys) {
             );
             std::thread::spawn(move || {
                 let started = Instant::now();
-                let mut reply = format!("#{id} ").into_bytes();
-                reply.extend(answer(&line));
+                let reply = answer(&line);
                 log_action(&phone, &line, &reply);
                 log_slow(&phone, &line, started, reply.len());
-                if link.send(&reply).is_err() {
+                // Only phones that ask `result-bytes` read `#<id>+` pieces.
+                let pieces = if verb(&line) == "result-bytes" {
+                    reply.chunks(PIECE).collect()
+                } else {
+                    vec![reply.as_slice()]
+                };
+                let last = pieces.len().saturating_sub(1);
+                let sent = pieces.iter().enumerate().all(|(n, piece)| {
+                    let more = if n < last { "+" } else { "" };
+                    link.send(&[format!("#{id}{more} ").as_bytes(), piece].concat())
+                        .is_ok()
+                });
+                if !sent {
                     println!("{} {phone}: reply lost ({})", stamp(), verb(&line));
                     link.shutdown();
                 }
@@ -521,7 +600,7 @@ fn log_slow(phone: &str, line: &str, started: Instant, bytes: usize) {
 /// Actions (not the polling) and every error go to `remote.log`. Typed text
 /// is logged by length only.
 fn log_action(phone: &str, line: &str, reply: &[u8]) {
-    const POLLS: [&str; 11] = [
+    const POLLS: [&str; 13] = [
         "ping",
         "pc-version",
         "pc-update-status",
@@ -533,6 +612,8 @@ fn log_action(phone: &str, line: &str, reply: &[u8]) {
         "conversation",
         "image",
         "inbox",
+        "result-bytes",
+        "lan",
     ];
     let reply = String::from_utf8_lossy(reply);
     let mut words = line.split_whitespace();
@@ -566,6 +647,13 @@ fn answer(line: &str) -> Vec<u8> {
         return format!("error: {e}").into_bytes();
     }
     let words: Vec<&str> = line.split_whitespace().collect();
+    // Raw bytes behind `bytes `, so a file starting `error: ` is no error.
+    if let ["result-bytes", id, i, size] = words.as_slice() {
+        return match result_bytes(id, i, size) {
+            Ok(bytes) => [b"bytes ".as_slice(), &bytes].concat(),
+            Err(e) => format!("error: {e}").into_bytes(),
+        };
+    }
     if let ["send" | "key" | "upload", h, ..] = words.as_slice() {
         // So the agent hears its user is away from the PC: see `PHONE_NOTE`.
         let _ = crate::request(&format!("phone-input {h}"));
@@ -597,6 +685,7 @@ fn answer(line: &str) -> Vec<u8> {
         ["result-file", id, i, "preview"] => Some(result_file(id, i, true)),
         // `wait` gives the phone its longer reply timeout, for the copy.
         ["share", id, hours, "wait"] => Some(share(id, hours)),
+        ["lan"] => Some(lan()),
         _ => None,
     };
     local
@@ -903,18 +992,25 @@ fn media_kind(path: &std::path::Path) -> &'static str {
 
 /// Longest side of an image preview: sharp on a phone, a few hundred KiB.
 const PREVIEW_PX: u32 = 1600;
+/// Longest side of a thumbnail in the phone's list of sets, some 30 KiB.
+const THUMB_PX: u32 = 480;
+/// Largest piece a `result-bytes` reply goes out in, so other replies on the
+/// link (typing, polls) pass between the pieces of a large file.
+const PIECE: usize = 64 << 10;
 
-/// A large image shrunk to PREVIEW_PX (JPEG, or PNG if it has transparency),
-/// or None when that would not make it smaller.
-fn shrink(bytes: &[u8]) -> Option<Vec<u8>> {
+/// A large image shrunk to `px` (JPEG, or PNG if it has transparency),
+/// or None when that would not make it smaller. An alpha channel with every
+/// pixel opaque (most screenshots and renders) is not transparency: as PNG
+/// those previews came out about 9 times larger.
+fn shrink(bytes: &[u8], px: u32) -> Option<Vec<u8>> {
     let img = image::load_from_memory(bytes).ok()?;
-    let img = if img.width().max(img.height()) > PREVIEW_PX {
-        img.thumbnail(PREVIEW_PX, PREVIEW_PX)
+    let img = if img.width().max(img.height()) > px {
+        img.thumbnail(px, px)
     } else {
         img
     };
     let mut out = Vec::new();
-    if img.color().has_alpha() {
+    if img.color().has_alpha() && img.to_rgba8().pixels().any(|p| p[3] < 255) {
         img.write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png)
             .ok()?;
     } else {
@@ -925,10 +1021,22 @@ fn shrink(bytes: &[u8]) -> Option<Vec<u8>> {
     (out.len() < bytes.len()).then_some(out)
 }
 
-/// One file of a result set, base64, for the phone to show; with `preview`, a
-/// large image comes shrunk so the link carries it in a moment.
+/// One file of a result set, base64, for phones before `result-bytes`.
 fn result_file(id: &str, index: &str, preview: bool) -> Result<String, String> {
     use base64::Engine;
+    let size = if preview { "preview" } else { "full" };
+    Ok(base64::engine::general_purpose::STANDARD.encode(result_bytes(id, index, size)?))
+}
+
+/// One file of a result set as it is, or (`thumb`, `preview`) a large image
+/// shrunk so the link carries it in a moment.
+fn result_bytes(id: &str, index: &str, size: &str) -> Result<Vec<u8>, String> {
+    let px = match size {
+        "thumb" => Some(THUMB_PX),
+        "preview" => Some(PREVIEW_PX),
+        "full" => None,
+        _ => return Err("size is thumb, preview or full".into()),
+    };
     let set = showcase(id)?;
     let item = index
         .parse::<usize>()
@@ -947,11 +1055,11 @@ fn result_file(id: &str, index: &str, preview: bool) -> Result<String, String> {
             MAX_UPLOAD >> 20
         ));
     }
-    let mut bytes = fs::read(&item.path).map_err(|e| e.to_string())?;
-    if preview && media_kind(&item.path) == "image" {
-        bytes = shrink(&bytes).unwrap_or(bytes);
-    }
-    Ok(base64::engine::general_purpose::STANDARD.encode(bytes))
+    let bytes = fs::read(&item.path).map_err(|e| e.to_string())?;
+    Ok(match px {
+        Some(px) if media_kind(&item.path) == "image" => shrink(&bytes, px).unwrap_or(bytes),
+        _ => bytes,
+    })
 }
 
 /// The share server's upload endpoint (scripts/share-server).
@@ -1631,6 +1739,23 @@ mod tests {
     }
 
     #[test]
+    fn only_local_addresses_count_as_local() {
+        for ip in [
+            "192.168.1.5",
+            "10.0.0.2",
+            "172.20.1.1",
+            "fe80::1",
+            "fd00::5",
+            "::ffff:192.168.0.9",
+        ] {
+            assert!(is_local(ip.parse().unwrap()), "{ip}");
+        }
+        for ip in ["8.8.8.8", "172.32.0.1", "2001:db8::1", "::ffff:1.1.1.1"] {
+            assert!(!is_local(ip.parse().unwrap()), "{ip}");
+        }
+    }
+
+    #[test]
     fn shrink_fits_large_images_and_keeps_alpha_as_png() {
         let encode = |img: image::DynamicImage| {
             let mut out = Vec::new();
@@ -1640,16 +1765,24 @@ mod tests {
         };
         let noisy = |x: u32, y: u32| ((x * 7919 + y * 104_729) % 251) as u8;
         let rgb = image::RgbImage::from_fn(3200, 1800, |x, y| image::Rgb([noisy(x, y), 0, 0]));
-        let small = image::load_from_memory(&shrink(&encode(rgb.into())).unwrap()).unwrap();
+        let small =
+            image::load_from_memory(&shrink(&encode(rgb.into()), PREVIEW_PX).unwrap()).unwrap();
         assert_eq!((small.width(), small.height()), (1600, 900));
         let rgba =
             image::RgbaImage::from_fn(2000, 1000, |x, y| image::Rgba([noisy(x, y), 0, 0, 128]));
-        let small = shrink(&encode(rgba.into())).unwrap();
+        let small = shrink(&encode(rgba.into()), PREVIEW_PX).unwrap();
         assert_eq!(
             image::guess_format(&small).unwrap(),
             image::ImageFormat::Png
         );
-        assert!(shrink(b"not an image").is_none());
+        let opaque =
+            image::RgbaImage::from_fn(2000, 1000, |x, y| image::Rgba([noisy(x, y), 0, 0, 255]));
+        let small = shrink(&encode(opaque.into()), PREVIEW_PX).unwrap();
+        assert_eq!(
+            image::guess_format(&small).unwrap(),
+            image::ImageFormat::Jpeg
+        );
+        assert!(shrink(b"not an image", PREVIEW_PX).is_none());
     }
 
     #[test]
