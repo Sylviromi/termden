@@ -817,7 +817,10 @@ fn go_limits_cached() -> Result<Vec<termden_core::stats::Limit>, String> {
     static CACHE: std::sync::Mutex<(Option<Instant>, Option<Limits>)> =
         std::sync::Mutex::new((None, None));
     let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
-    if cache.0.is_none_or(|at| at.elapsed() >= Duration::from_secs(60)) {
+    if cache
+        .0
+        .is_none_or(|at| at.elapsed() >= Duration::from_secs(60))
+    {
         cache.0 = Some(Instant::now());
         std::thread::spawn(|| {
             let limits = termden_core::stats::opencode_go_limits();

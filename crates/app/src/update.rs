@@ -249,7 +249,9 @@ impl TermdenApp {
     /// latest release without anyone at the PC. Follow it with `update status`.
     pub fn remote_update(&mut self, cx: &mut Context<Self>) -> String {
         if install_dir().is_none() {
-            return format!("error: termden {VERSION} here is a source build: it updates by rebuilding");
+            return format!(
+                "error: termden {VERSION} here is a source build: it updates by rebuilding"
+            );
         }
         if self.update_remote {
             return "already updating".into();

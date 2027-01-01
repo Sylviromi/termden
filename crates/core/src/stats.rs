@@ -189,20 +189,31 @@ fn opencode_credentials() -> Vec<(String, Value)> {
     ) else {
         return Vec::new();
     };
-    stmt.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))
-        .map(|rows| {
-            rows.flatten()
-                .filter_map(|(id, value)| Some((id, serde_json::from_str(&value).ok()?)))
-                .collect()
-        })
-        .unwrap_or_default()
+    stmt.query_map([], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+    })
+    .map(|rows| {
+        rows.flatten()
+            .filter_map(|(id, value)| Some((id, serde_json::from_str(&value).ok()?)))
+            .collect()
+    })
+    .unwrap_or_default()
 }
 
 /// One key's answer from `GO_USAGE_URL`.
 fn go_usage(key: &str) -> Result<Vec<Limit>, String> {
     // The key goes in on stdin, not argv, where any local user could read it.
     let mut curl = std::process::Command::new("curl")
-        .args(["-sS", "-m", "20", "-K", "-", "-w", "\n%{http_code}", GO_USAGE_URL])
+        .args([
+            "-sS",
+            "-m",
+            "20",
+            "-K",
+            "-",
+            "-w",
+            "\n%{http_code}",
+            GO_USAGE_URL,
+        ])
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null())
@@ -216,7 +227,9 @@ fn go_usage(key: &str) -> Result<Vec<Limit>, String> {
     let text = String::from_utf8_lossy(&out.stdout);
     let (body, code) = text.rsplit_once('\n').unwrap_or(("", text.as_ref()));
     match code.trim() {
-        "200" => parse_go_usage(body).ok_or_else(|| "OpenCode's usage answer was not understood".into()),
+        "200" => {
+            parse_go_usage(body).ok_or_else(|| "OpenCode's usage answer was not understood".into())
+        }
         "401" => Err(go_limits_error("{\"message\":\"401\"}")),
         "403" | "404" => Err("this OpenCode key has no Go plan".into()),
         "000" | "" => Err("could not reach opencode.ai".into()),
@@ -241,7 +254,9 @@ fn go_limits_from_opencode() -> Option<Result<Vec<Limit>, String>> {
         return parse_go_limits(&text).map(Ok);
     }
     // opencode's own JSON error is an answer; anything else is a missing command.
-    text.trim_start().starts_with('{').then(|| Err(go_limits_error(&text)))
+    text.trim_start()
+        .starts_with('{')
+        .then(|| Err(go_limits_error(&text)))
 }
 
 /// opencode's saved logins (`auth.json`), keyed by provider.
@@ -251,7 +266,10 @@ fn opencode_auth() -> Option<serde_json::Map<String, Value>> {
         _ => PathBuf::from(std::env::var("HOME").ok()?).join(".local/share"),
     };
     let text = fs::read_to_string(data.join("opencode/auth.json")).ok()?;
-    serde_json::from_str::<Value>(&text).ok()?.as_object().cloned()
+    serde_json::from_str::<Value>(&text)
+        .ok()?
+        .as_object()
+        .cloned()
 }
 
 /// `{rolling, weekly, monthly}` (or under `usage`), each `{status, percent,
@@ -261,22 +279,26 @@ fn parse_go_usage(text: &str) -> Option<Vec<Limit>> {
     // Documented: the meters at the top level; opencode's own client reads
     // them under `usage`.
     let usage = value["usage"].as_object().or(value.as_object())?;
-    let limits: Vec<Limit> = [("5h session", "rolling"), ("week", "weekly"), ("month", "monthly")]
-        .into_iter()
-        .filter_map(|(label, key)| {
-            let limit = usage.get(key)?;
-            let resets_at = match &limit["resetsAt"] {
-                Value::Number(ms) => ms.as_u64().map(|ms| ms / 1000),
-                Value::String(iso) => iso_seconds(iso),
-                _ => None,
-            };
-            Some(Limit {
-                label,
-                used_percent: limit["percent"].as_f64()?,
-                resets_at,
-            })
+    let limits: Vec<Limit> = [
+        ("5h session", "rolling"),
+        ("week", "weekly"),
+        ("month", "monthly"),
+    ]
+    .into_iter()
+    .filter_map(|(label, key)| {
+        let limit = usage.get(key)?;
+        let resets_at = match &limit["resetsAt"] {
+            Value::Number(ms) => ms.as_u64().map(|ms| ms / 1000),
+            Value::String(iso) => iso_seconds(iso),
+            _ => None,
+        };
+        Some(Limit {
+            label,
+            used_percent: limit["percent"].as_f64()?,
+            resets_at,
         })
-        .collect();
+    })
+    .collect();
     (!limits.is_empty()).then_some(limits)
 }
 
@@ -286,7 +308,10 @@ fn iso_seconds(iso: &str) -> Option<u64> {
     let mut d = date.split('-').map(|n| n.parse::<i64>().ok());
     let (y, m, day) = (d.next()??, d.next()??, d.next()??);
     let mut t = time.trim_end_matches('Z').split(':');
-    let (h, min) = (t.next()?.parse::<i64>().ok()?, t.next()?.parse::<i64>().ok()?);
+    let (h, min) = (
+        t.next()?.parse::<i64>().ok()?,
+        t.next()?.parse::<i64>().ok()?,
+    );
     let sec = t.next().map_or(Some(0.), |s| s.parse::<f64>().ok())? as i64;
     // Days from 1970-01-01 to y-m-day (Howard Hinnant's days_from_civil).
     let y = if m <= 2 { y - 1 } else { y };
@@ -316,7 +341,9 @@ fn go_limits_error(text: &str) -> String {
 /// The user signed opencode in to a Go plan: its limits are worth asking for
 /// even with no opencode tile open.
 pub fn opencode_go_signed_in() -> bool {
-    opencode_credentials().iter().any(|(id, _)| id == "opencode-go")
+    opencode_credentials()
+        .iter()
+        .any(|(id, _)| id == "opencode-go")
         || opencode_auth().is_some_and(|auth| auth.contains_key("opencode-go"))
 }
 
@@ -339,19 +366,25 @@ fn parse_go_limits(text: &str) -> Option<Vec<Limit>> {
     })
     .collect();
     // Console budgets: dollars spent of a limit per period.
-    limits.extend(data["budgets"].as_array().into_iter().flatten().filter_map(|budget| {
-        let limit = budget["limit"].as_f64().filter(|l| *l > 0.)?;
-        Some(Limit {
-            label: match budget["per"].as_str() {
-                Some("day") => "budget, day",
-                Some("week") => "budget, week",
-                Some("month") => "budget, month",
-                _ => "budget",
-            },
-            used_percent: (budget["spent"].as_f64()? / limit * 100.).min(100.),
-            resets_at: budget["resetsAt"].as_u64().map(|ms| ms / 1000),
-        })
-    }));
+    limits.extend(
+        data["budgets"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|budget| {
+                let limit = budget["limit"].as_f64().filter(|l| *l > 0.)?;
+                Some(Limit {
+                    label: match budget["per"].as_str() {
+                        Some("day") => "budget, day",
+                        Some("week") => "budget, week",
+                        Some("month") => "budget, month",
+                        _ => "budget",
+                    },
+                    used_percent: (budget["spent"].as_f64()? / limit * 100.).min(100.),
+                    resets_at: budget["resetsAt"].as_u64().map(|ms| ms / 1000),
+                })
+            }),
+    );
     (!limits.is_empty()).then_some(limits)
 }
 
@@ -1191,7 +1224,10 @@ mod tests {
         assert_eq!(parse_go_limits("null"), None);
         let budgets = r#"{"data":{"workspace":{"id":"wrk_1"},"budgets":[{"limit":20,"spent":5,"per":"month","resetsAt":1796897924000}]}}"#;
         let limits = parse_go_limits(budgets).unwrap();
-        assert_eq!((limits[0].label, limits[0].used_percent), ("budget, month", 25.));
+        assert_eq!(
+            (limits[0].label, limits[0].used_percent),
+            ("budget, month", 25.)
+        );
         assert_eq!(limits[0].resets_at, Some(1_796_897_924));
     }
 
@@ -1200,7 +1236,10 @@ mod tests {
         let text = r#"{"usage":{"rolling":{"percent":12,"status":"ok","resetsAt":"2026-12-31T14:00:00.000Z"},"weekly":{"percent":40,"resetsAt":1795392000000},"monthly":{"percent":4,"status":"ok","resetsAt":"2027-01-15T00:00:00Z"}}}"#;
         let limits = parse_go_usage(text).unwrap();
         assert_eq!(limits.len(), 3);
-        assert_eq!((limits[0].label, limits[0].used_percent), ("5h session", 12.));
+        assert_eq!(
+            (limits[0].label, limits[0].used_percent),
+            ("5h session", 12.)
+        );
         assert_eq!(limits[0].resets_at, Some(1_798_725_600));
         assert_eq!(limits[1].resets_at, Some(1_795_392_000));
         assert_eq!(limits[2].resets_at, Some(1_799_971_200));
@@ -1210,7 +1249,10 @@ mod tests {
         // The documented shape (opencode.ai/docs/go): meters at the top level.
         let documented = r#"{"rolling":{"status":"ok","percent":7,"resetsAt":"2026-12-31T14:00:00Z"},"weekly":{"status":"rate-limited","percent":100,"resetsAt":"2027-01-04T00:00:00Z"},"monthly":{"status":"ok","percent":61,"resetsAt":"2027-01-15T00:00:00Z"}}"#;
         let limits = parse_go_usage(documented).unwrap();
-        assert_eq!(limits.iter().map(|l| l.used_percent).collect::<Vec<_>>(), [7., 100., 61.]);
+        assert_eq!(
+            limits.iter().map(|l| l.used_percent).collect::<Vec<_>>(),
+            [7., 100., 61.]
+        );
         assert_eq!(limits[1].resets_at, Some(1_799_020_800));
     }
 

@@ -585,8 +585,16 @@ fn service_row(app: &TermdenApp, cx: &mut Context<TermdenApp>) -> AnyElement {
             .items_center()
             .rounded(px(7.))
             .border_1()
-            .border_color(if selected { theme.accent(0) } else { theme.text.opacity(0.10) })
-            .bg(if selected { theme.accent(0).opacity(0.14) } else { theme.text.opacity(0.0) })
+            .border_color(if selected {
+                theme.accent(0)
+            } else {
+                theme.text.opacity(0.10)
+            })
+            .bg(if selected {
+                theme.accent(0).opacity(0.14)
+            } else {
+                theme.text.opacity(0.0)
+            })
             .text_size(theme.ui(10.5))
             .text_color(if selected { theme.text } else { theme.subtext })
             .cursor_pointer()
